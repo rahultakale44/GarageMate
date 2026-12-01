@@ -45,6 +45,7 @@ class RequestServiceTest {
     @Mock private GarageRepository            garageRepository;
     @Mock private MechanicRepository          mechanicRepository;
     @Mock private UserRepository              userRepository;
+    @Mock private com.garagemate.api.domain.notification.NotificationService notificationService;
 
     @InjectMocks private RequestService svc;
 

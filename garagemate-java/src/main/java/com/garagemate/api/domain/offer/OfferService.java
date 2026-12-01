@@ -3,11 +3,14 @@ package com.garagemate.api.domain.offer;
 import com.garagemate.api.domain.garage.Garage;
 import com.garagemate.api.domain.garage.GarageRepository;
 import com.garagemate.api.domain.garage.VerificationStatus;
+import com.garagemate.api.domain.notification.NotificationService;
+import com.garagemate.api.domain.notification.NotificationType;
 import com.garagemate.api.domain.offer.dto.*;
 import com.garagemate.api.domain.request.AssistanceRequest;
 import com.garagemate.api.domain.request.AssistanceRequestRepository;
 import com.garagemate.api.domain.request.RequestStatus;
 import com.garagemate.api.domain.request.dto.RequestDto;
+import com.garagemate.api.domain.user.UserRole;
 import com.garagemate.api.exception.ApiException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +47,7 @@ public class OfferService {
     private final GarageOfferRepository         offerRepository;
     private final AssistanceRequestRepository   requestRepository;
     private final GarageRepository              garageRepository;
+    private final NotificationService           notificationService;
 
     private static final List<RequestStatus> OFFER_ELIGIBLE_STATUSES =
             List.of(RequestStatus.BROADCASTED, RequestStatus.OFFERS_RECEIVED);
@@ -95,6 +99,14 @@ public class OfferService {
                     "First offer received");
             requestRepository.save(request);
         }
+
+        // Notify request owner (mirrors: createNotification OFFER_RECEIVED)
+        notificationService.createNotification(
+                request.getUser().getId(), UserRole.USER,
+                NotificationType.OFFER_RECEIVED,
+                "New Offer Received",
+                garage.getName() + " has submitted an offer for your request",
+                "/user/requests/" + requestId);
 
         // Ensure garage details are on the returned DTO
         GarageOffer managed = offerRepository.findById(saved.getId()).orElseThrow();
@@ -194,6 +206,16 @@ public class OfferService {
         log.info("Offer {} accepted; request {} → GARAGE_SELECTED (garage {})",
                 offerId, request.getId(),
                 offer.getGarage() != null ? offer.getGarage().getId() : null);
+
+        // Notify selected garage owner (mirrors: createNotification OFFER_ACCEPTED)
+        if (offer.getGarage() != null && offer.getGarage().getOwner() != null) {
+            notificationService.createNotification(
+                    offer.getGarage().getOwner().getId(), UserRole.GARAGE_OWNER,
+                    NotificationType.OFFER_ACCEPTED,
+                    "Your Offer Was Accepted",
+                    "User has accepted your offer. Please assign a mechanic.",
+                    "/garage/requests/" + request.getId());
+        }
 
         // Reload offer with managed entities for DTO
         GarageOffer managed = offerRepository.findById(offerId).orElseThrow();

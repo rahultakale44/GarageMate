@@ -7,6 +7,8 @@ import com.garagemate.api.domain.garage.VerificationStatus;
 import com.garagemate.api.domain.mechanic.Mechanic;
 import com.garagemate.api.domain.mechanic.MechanicRepository;
 import com.garagemate.api.domain.mechanic.MechanicStatus;
+import com.garagemate.api.domain.notification.NotificationService;
+import com.garagemate.api.domain.notification.NotificationType;
 import com.garagemate.api.domain.request.dto.*;
 import com.garagemate.api.domain.user.User;
 import com.garagemate.api.domain.user.UserRepository;
@@ -47,6 +49,7 @@ public class RequestService {
     private final GarageRepository            garageRepository;
     private final MechanicRepository          mechanicRepository;
     private final UserRepository              userRepository;
+    private final NotificationService         notificationService;
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -316,6 +319,15 @@ public class RequestService {
 
         AssistanceRequest saved = requestRepository.save(request);
         log.info("Request {} accepted by garageId={}", requestId, garage.getId());
+
+        // Notify user (mirrors: createNotification GARAGE_ACCEPTED)
+        notificationService.createNotification(
+                request.getUser().getId(), UserRole.USER,
+                NotificationType.GARAGE_ACCEPTED,
+                "Garage Accepted Your Request",
+                garage.getName() + " has accepted your assistance request",
+                "/user/requests/" + requestId);
+
         return RequestDto.from(saved);
     }
 
@@ -323,7 +335,7 @@ public class RequestService {
 
     @Transactional
     public void rejectRequest(Long requestId, Long ownerId) {
-        garageRepository.findByOwnerId(ownerId)
+        Garage rejectGarage = garageRepository.findByOwnerId(ownerId)
                 .orElseThrow(() -> ApiException.notFound("Garage not found"));
 
         AssistanceRequest request = requestRepository.findById(requestId)
@@ -336,6 +348,14 @@ public class RequestService {
         request.addStatusHistory(RequestStatus.REJECTED, ownerId, "Garage rejected the request");
         requestRepository.save(request);
         log.info("Request {} rejected by ownerId={}", requestId, ownerId);
+
+        // Notify user (mirrors: createNotification GARAGE_REJECTED)
+        notificationService.createNotification(
+                request.getUser().getId(), UserRole.USER,
+                NotificationType.GARAGE_REJECTED,
+                "Garage Declined Request",
+                rejectGarage.getName() + " is unable to accept your request",
+                null);
     }
 
     // ── POST /api/requests/:id/assign-mechanic ────────────────────────────────
@@ -380,6 +400,15 @@ public class RequestService {
 
         log.info("Mechanic {} assigned to request {} by garage {}",
                 mechanicId, requestId, garage.getId());
+
+        // Notify user (mirrors: createNotification MECHANIC_ASSIGNED)
+        notificationService.createNotification(
+                request.getUser().getId(), UserRole.USER,
+                NotificationType.MECHANIC_ASSIGNED,
+                "Mechanic Assigned",
+                mechanic.getName() + " has been assigned to your request",
+                "/user/requests/" + requestId);
+
         return RequestDto.from(request);
     }
 
@@ -417,6 +446,28 @@ public class RequestService {
         request.addStatusHistory(nextStatus, principalId, req.notes());
         AssistanceRequest saved = requestRepository.save(request);
         log.info("Request {} status → {} by principalId={}", requestId, nextStatus, principalId);
+
+        // Notify user on specific status changes (mirrors statusMessages in original)
+        java.util.Map<RequestStatus, String[]> statusMessages = java.util.Map.of(
+                RequestStatus.MECHANIC_ON_THE_WAY,
+                        new String[]{"Your mechanic is on the way!", NotificationType.MECHANIC_ARRIVING},
+                RequestStatus.MECHANIC_ARRIVED,
+                        new String[]{"Your mechanic has arrived at your location.", NotificationType.MECHANIC_ARRIVING},
+                RequestStatus.INSPECTION_STARTED,
+                        new String[]{"Inspection has started.", NotificationType.MECHANIC_ARRIVING},
+                RequestStatus.SERVICE_IN_PROGRESS,
+                        new String[]{"Service is in progress.", NotificationType.MECHANIC_ARRIVING},
+                RequestStatus.SERVICE_COMPLETED,
+                        new String[]{"Your roadside assistance service has been completed!", NotificationType.SERVICE_COMPLETED}
+        );
+        String[] msgAndType = statusMessages.get(nextStatus);
+        if (msgAndType != null) {
+            notificationService.createNotification(
+                    request.getUser().getId(), UserRole.USER,
+                    msgAndType[1], msgAndType[0], msgAndType[0],
+                    "/user/requests/" + requestId);
+        }
+
         return RequestDto.from(saved);
     }
 
@@ -447,6 +498,15 @@ public class RequestService {
         requestRepository.save(request);
 
         log.info("ETA updated for request {} → {} min", requestId, req.estimatedArrivalMinutes());
+
+        // Notify user (mirrors: createNotification MECHANIC_ARRIVING)
+        String msg = "Your mechanic is on the way! Expected arrival: "
+                + req.estimatedArrivalMinutes() + " minutes.";
+        notificationService.createNotification(
+                request.getUser().getId(), UserRole.USER,
+                NotificationType.MECHANIC_ARRIVING,
+                "ETA Updated", msg,
+                "/user/requests/" + requestId);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("estimatedArrivalMinutes", req.estimatedArrivalMinutes());
