@@ -29,6 +29,10 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.*;
 
@@ -505,6 +509,188 @@ class RequestServiceTest {
             assertThatThrownBy(() -> svc.verifyOtp(100L, 1L, new VerifyOtpRequest("123456")))
                     .isInstanceOf(ApiException.class)
                     .hasMessageContaining("OTP expired");
+        }
+    }
+
+    // ── Geo-filtered garage feed ─────────────────────────────────────────────
+
+    @Nested @DisplayName("getGarageRequests (geo-filtered feed)")
+    class GarageFeed {
+
+        private AssistanceRequest nearBroadcast;
+        private AssistanceRequest farBroadcast;
+        private AssistanceRequest ownDirect;
+
+        @BeforeEach
+        void feedSetup() {
+            // Garage at MG Road: 12.9757N, 77.6011E, serviceRadius 10 km
+            garage.setServiceRadius(10);
+
+            // Broadcast 2 km north — inside 10 km
+            nearBroadcast = buildRequest(201L, RequestStatus.SEARCHING_GARAGES);
+            nearBroadcast.setGarage(null);
+            nearBroadcast.setLatitude(new BigDecimal("12.9937"));
+            nearBroadcast.setLongitude(new BigDecimal("77.6011"));
+
+            // Broadcast 63 km north — outside 10 km
+            farBroadcast = buildRequest(202L, RequestStatus.BROADCASTED);
+            farBroadcast.setGarage(null);
+            farBroadcast.setLatitude(new BigDecimal("13.5330"));
+            farBroadcast.setLongitude(new BigDecimal("77.5970"));
+
+            // Direct-assigned to THIS garage, 2 km away
+            ownDirect = buildRequest(203L, RequestStatus.GARAGE_ACCEPTED);
+            ownDirect.setGarage(garage);
+            ownDirect.setLatitude(new BigDecimal("12.9937"));
+            ownDirect.setLongitude(new BigDecimal("77.6011"));
+        }
+
+        @Test @DisplayName("broadcast within radius is included in feed query params")
+        void broadcastInsideRadiusVisible() {
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(requestRepository.findGarageFeedIds(
+                    eq(20L), anyDouble(), anyDouble(), eq(10.0), anyList(), anyList()))
+                    .willReturn(List.of(201L));
+            given(requestRepository.findAllByIdIn(List.of(201L)))
+                    .willReturn(List.of(nearBroadcast));
+
+            List<RequestDto> result = svc.getGarageRequests(2L, null);
+
+            assertThat(result).hasSize(1);
+            assertThat(result.get(0).get_id()).isEqualTo("201");
+        }
+
+        @Test @DisplayName("broadcast outside radius excluded (repo returns no ID)")
+        void broadcastOutsideRadiusHidden() {
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            // Repo geo-filter excludes 202L (63 km away) — returns only 201L
+            given(requestRepository.findGarageFeedIds(
+                    eq(20L), anyDouble(), anyDouble(), eq(10.0), anyList(), anyList()))
+                    .willReturn(List.of(201L));
+            given(requestRepository.findAllByIdIn(List.of(201L)))
+                    .willReturn(List.of(nearBroadcast));
+
+            List<RequestDto> result = svc.getGarageRequests(2L, null);
+
+            assertThat(result).extracting(RequestDto::get_id)
+                    .doesNotContain("202");
+        }
+
+        @Test @DisplayName("direct requests for own garage remain visible (geo applies but they're near)")
+        void directOwnGarageVisible() {
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(requestRepository.findGarageFeedIds(
+                    eq(20L), anyDouble(), anyDouble(), eq(10.0), anyList(), anyList()))
+                    .willReturn(List.of(203L));
+            given(requestRepository.findAllByIdIn(List.of(203L)))
+                    .willReturn(List.of(ownDirect));
+
+            List<RequestDto> result = svc.getGarageRequests(2L, "GARAGE_ACCEPTED");
+
+            assertThat(result).hasSize(1);
+            assertThat(result.get(0).get_id()).isEqualTo("203");
+            assertThat(result.get(0).getStatus()).isEqualTo(RequestStatus.GARAGE_ACCEPTED);
+        }
+
+        @Test @DisplayName("direct requests of another garage are not in feed")
+        void otherGarageDirectHidden() {
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            // Repo $or excludes other garage's direct rows — empty ID list returned
+            given(requestRepository.findGarageFeedIds(
+                    eq(20L), anyDouble(), anyDouble(), eq(10.0), anyList(), anyList()))
+                    .willReturn(List.of());
+
+            List<RequestDto> result = svc.getGarageRequests(2L, "GARAGE_ACCEPTED");
+            assertThat(result).isEmpty();
+        }
+
+        @Test @DisplayName("empty result when no nearby broadcasts")
+        void emptyResultWhenNoneNearby() {
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(requestRepository.findGarageFeedIds(
+                    anyLong(), anyDouble(), anyDouble(), anyDouble(), anyList(), anyList()))
+                    .willReturn(List.of());
+
+            assertThat(svc.getGarageRequests(2L, null)).isEmpty();
+        }
+
+        @Test @DisplayName("createdAt DESC ordering restored from ID order")
+        void createdAtDescOrdering() {
+            AssistanceRequest older = buildRequest(301L, RequestStatus.SEARCHING_GARAGES);
+            older.setGarage(null);
+            older.setCreatedAt(java.time.LocalDateTime.now().minusHours(2));
+            AssistanceRequest newer = buildRequest(302L, RequestStatus.SEARCHING_GARAGES);
+            newer.setGarage(null);
+            newer.setCreatedAt(java.time.LocalDateTime.now());
+
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            // Repo returns IDs in createdAt DESC order: 302 (newer) first
+            given(requestRepository.findGarageFeedIds(
+                    anyLong(), anyDouble(), anyDouble(), anyDouble(), anyList(), anyList()))
+                    .willReturn(List.of(302L, 301L));
+            // findAllByIdIn returns in arbitrary order
+            given(requestRepository.findAllByIdIn(List.of(302L, 301L)))
+                    .willReturn(List.of(older, newer));
+
+            List<RequestDto> result = svc.getGarageRequests(2L, null);
+
+            // Order must match ID order (createdAt DESC): 302 first
+            assertThat(result).extracting(RequestDto::get_id)
+                    .containsExactly("302", "301");
+        }
+
+        @Test @DisplayName("passes garage's own serviceRadius (not global cap)")
+        void usesGarageOwnServiceRadius() {
+            garage.setServiceRadius(25); // garage-specific radius
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(requestRepository.findGarageFeedIds(
+                    eq(20L), anyDouble(), anyDouble(), eq(25.0), anyList(), anyList()))
+                    .willReturn(List.of());
+
+            svc.getGarageRequests(2L, null);
+
+            // Radius param must be 25.0 — the garage's own radius
+            verify(requestRepository).findGarageFeedIds(
+                    eq(20L), anyDouble(), anyDouble(), eq(25.0), anyList(), anyList());
+        }
+
+        @Test @DisplayName("passes garage's exact lat/lng in correct order")
+        void correctCoordinateOrder() {
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(requestRepository.findGarageFeedIds(
+                    eq(20L), eq(12.9716), eq(77.5946), anyDouble(), anyList(), anyList()))
+                    .willReturn(List.of());
+
+            svc.getGarageRequests(2L, null);
+
+            // garageLat=12.9716 (Y axis), garageLng=77.5946 (X axis)
+            verify(requestRepository).findGarageFeedIds(
+                    eq(20L), eq(12.9716), eq(77.5946), anyDouble(), anyList(), anyList());
+        }
+
+        @Test @DisplayName("sentinel used for empty status lists (SQL IN safety)")
+        void sentinelForEmptyLists() {
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(requestRepository.findGarageFeedIds(
+                    anyLong(), anyDouble(), anyDouble(), anyDouble(), anyList(), anyList()))
+                    .willReturn(List.of());
+
+            // Filter to a broadcast-only status → direct list is empty
+            svc.getGarageRequests(2L, "SEARCHING_GARAGES");
+
+            verify(requestRepository).findGarageFeedIds(
+                    anyLong(), anyDouble(), anyDouble(), anyDouble(),
+                    eq(List.of("__NONE__")),          // empty direct list → sentinel
+                    eq(List.of("SEARCHING_GARAGES")) // broadcast list
+            );
+        }
+
+        @Test @DisplayName("404 when owner has no garage")
+        void noGarageThrows() {
+            given(garageRepository.findByOwnerId(99L)).willReturn(Optional.empty());
+            assertThatThrownBy(() -> svc.getGarageRequests(99L, null))
+                    .isInstanceOf(ApiException.class)
+                    .hasMessageContaining("Garage not found");
         }
     }
 }

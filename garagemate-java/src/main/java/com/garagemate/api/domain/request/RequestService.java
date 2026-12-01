@@ -190,19 +190,25 @@ public class RequestService {
     // ── GET /api/requests/garage ──────────────────────────────────────────────
 
     /**
-     * Preserves the garage isolation fix from the original Node.js controller:
-     * - Direct statuses (GARAGE_SELECTED+): scoped to THIS garage only
-     * - Broadcast statuses (no garageId yet): visible to any nearby garage
-     * - Mixed filter: uses OR logic
+     * Geo-filtered garage request feed — mirrors the original Node.js
+     * getGarageRequests exactly:
      *
-     * The original uses MongoDB $near for geospatial. In Java we cannot do
-     * geospatial on the request location via JPQL without MySQL ST functions.
-     * The original design is: nearby garages see broadcast requests.
-     * We replicate this by: broadcast requests have no garageId set, so
-     * findBroadcastRequests() returns all un-assigned active broadcasts.
-     * Actual distance filtering is deferred — the garage owner decides to act
-     * based on their own awareness (same effective behavior since the garage
-     * already selected/approved garages are scoped by garageId).
+     * 1. Status classification:
+     *    - Direct statuses (GARAGE_SELECTED+): scoped to THIS garage only
+     *    - Broadcast statuses (PAYMENT_PENDING, SEARCHING_GARAGES, BROADCASTED,
+     *      OFFERS_RECEIVED): no garageId, visible to nearby garages
+     *
+     * 2. Geo filter (original: MongoDB $near with $maxDistance):
+     *    - Applied to BOTH direct and broadcast rows (the original adds the
+     *      location filter unconditionally after the $or isolation).
+     *    - Radius: garage.serviceRadius (km) — the garage's own service radius,
+     *      NOT the global MAX_SEARCH_RADIUS_KM used for garage discovery.
+     *    - Center: garage's own coordinates.
+     *
+     * 3. Ordering: createdAt DESC (original's explicit .sort overrides
+     *    $near's distance ordering).
+     *
+     * 4. No pagination (original returns all matching rows).
      */
     @Transactional(readOnly = true)
     public List<RequestDto> getGarageRequests(Long ownerId, String statusFilter) {
@@ -216,27 +222,47 @@ public class RequestService {
             requestedStatuses = DEFAULT_GARAGE_STATUSES;
         }
 
-        boolean needsDirect    = requestedStatuses.stream().anyMatch(DIRECT_STATUSES::contains);
-        boolean needsBroadcast = requestedStatuses.stream().anyMatch(BROADCAST_STATUSES::contains);
+        List<RequestStatus> directList = requestedStatuses.stream()
+                .filter(DIRECT_STATUSES::contains).toList();
+        List<RequestStatus> broadcastList = requestedStatuses.stream()
+                .filter(BROADCAST_STATUSES::contains).toList();
 
-        List<AssistanceRequest> results = new ArrayList<>();
+        // Sentinel for empty IN-lists (native SQL cannot bind an empty list)
+        final String NONE = "__NONE__";
 
-        if (needsDirect) {
-            List<RequestStatus> directFilter = requestedStatuses.stream()
-                    .filter(DIRECT_STATUSES::contains).toList();
-            results.addAll(requestRepository.findByGarageIdAndStatusIn(
-                    garage.getId(), directFilter));
-        }
+        List<String> directNames = directList.isEmpty()
+                ? List.of(NONE)
+                : directList.stream().map(Enum::name).toList();
+        List<String> broadcastNames = broadcastList.isEmpty()
+                ? List.of(NONE)
+                : broadcastList.stream().map(Enum::name).toList();
 
-        if (needsBroadcast) {
-            List<RequestStatus> broadcastFilter = requestedStatuses.stream()
-                    .filter(BROADCAST_STATUSES::contains).toList();
-            results.addAll(requestRepository.findBroadcastRequests(broadcastFilter));
-        }
+        // Radius: garage's own serviceRadius in km (original: serviceRadius * 1000 m)
+        double radiusKm = garage.getServiceRadius() != null
+                ? garage.getServiceRadius() : 10;
 
-        // Sort combined results by createdAt DESC (mirrors original .sort({ createdAt: -1 }))
-        results.sort(Comparator.comparing(AssistanceRequest::getCreatedAt).reversed());
-        return results.stream().map(RequestDto::from).toList();
+        // Single geo-filtered query (Haversine) returning ordered IDs
+        List<Long> ids = requestRepository.findGarageFeedIds(
+                garage.getId(),
+                garage.getLatitude().doubleValue(),
+                garage.getLongitude().doubleValue(),
+                radiusKm,
+                directNames,
+                broadcastNames
+        );
+
+        if (ids.isEmpty()) return List.of();
+
+        // Batch-fetch entities (no N+1) and restore createdAt DESC order
+        Map<Long, AssistanceRequest> byId = requestRepository.findAllByIdIn(ids)
+                .stream().collect(java.util.stream.Collectors.toMap(
+                        AssistanceRequest::getId, r -> r));
+
+        return ids.stream()
+                .map(byId::get)
+                .filter(java.util.Objects::nonNull)
+                .map(RequestDto::from)
+                .toList();
     }
 
     // ── GET /api/requests/:id ─────────────────────────────────────────────────
