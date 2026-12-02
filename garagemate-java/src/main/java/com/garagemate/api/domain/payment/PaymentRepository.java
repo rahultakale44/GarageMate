@@ -18,6 +18,10 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
     List<Payment> findByGarageIdAndStatusOrderByCreatedAtDesc(Long garageId, PaymentStatus status);
 
+    /** Garage payment history — multiple statuses (SUCCESS + DEMO_PAID for earnings) */
+    List<Payment> findByGarageIdAndStatusInOrderByCreatedAtDesc(
+            Long garageId, List<PaymentStatus> statuses);
+
     Optional<Payment> findByRazorpayOrderId(String razorpayOrderId);
     Optional<Payment> findByRazorpayPaymentId(String razorpayPaymentId);
 

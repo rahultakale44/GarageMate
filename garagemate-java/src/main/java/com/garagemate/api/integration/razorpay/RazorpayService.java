@@ -31,6 +31,9 @@ public class RazorpayService {
     @Value("${app.razorpay.key-secret}")
     private String keySecret;
 
+    @Value("${app.razorpay.webhook-secret:}")
+    private String webhookSecret;
+
     /**
      * Creates a Razorpay order.
      *
@@ -74,6 +77,32 @@ public class RazorpayService {
             return valid;
         } catch (Exception e) {
             log.error("Razorpay signature verification error: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Verifies a Razorpay webhook signature.
+     *
+     * Signature = HMAC-SHA256(rawBody, webhookSecret)
+     * Uses the SEPARATE webhook secret, not the payment key secret.
+     * The raw request body must be passed as a String to match what Razorpay signs —
+     * never reserialise JSON before computing this.
+     */
+    public boolean verifyWebhookSignature(String rawBody, String signature) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(
+                    webhookSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] hash = mac.doFinal(rawBody.getBytes(StandardCharsets.UTF_8));
+            String expected = HexFormat.of().formatHex(hash);
+            boolean valid = expected.equals(signature);
+            if (!valid) {
+                log.warn("Razorpay webhook signature mismatch");
+            }
+            return valid;
+        } catch (Exception e) {
+            log.error("Razorpay webhook signature verification error: {}", e.getMessage());
             return false;
         }
     }
