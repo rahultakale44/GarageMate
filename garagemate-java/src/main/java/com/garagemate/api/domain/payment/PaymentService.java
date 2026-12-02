@@ -27,28 +27,27 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * PaymentService — mirrors Node.js paymentController.ts.
+ * PaymentService.
  *
- * Booking-fee workflow (FULLY IMPLEMENTED):
- *   POST /api/payments/create-booking-order
- *   POST /api/payments/verify
- *   POST /api/payments/webhook
- *   POST /api/payments/demo/create-order
- *   POST /api/payments/demo/confirm
- *   GET  /api/payments/my
- *   GET  /api/payments/garage
- *   GET  /api/payments/{id}
+ * Security and reliability improvements over Phase 2g initial implementation:
  *
- * Final-service-payment workflow (ARCHITECTURE PRESERVED, PENDING QUOTATION MODULE):
- *   POST /api/payments/create-final-order
- *   Requires QuotationRepository — deferred to Quotation module delivery.
+ * 1. CAPTURE VERIFICATION: verifyPayment now fetches the payment from Razorpay API
+ *    after signature validation to confirm status=captured before marking SUCCESS.
+ *    Invalid signature no longer mutates payment status.
  *
- * Key improvements over original MERN implementation:
- *   - Duplicate-order prevention includes CREATED status (MERN gap fixed).
- *   - verifyPayment checks stored razorpayOrderId matches submitted orderId
- *     (prevents cross-order spoofing — MERN did not check this).
- *   - Webhook event idempotency: already-SUCCESS payments are never downgraded.
- *   - Demo-mode controlled exclusively by server-side app.demo-mode property.
+ * 2. UNIFIED FULFILMENT: fulfillBookingPayment is called from BOTH verifyPayment
+ *    and handleWebhookCaptured — single idempotent implementation.
+ *    Race condition fixed: webhook captured event now also triggers request transition.
+ *
+ * 3. INVALID SIGNATURE: does NOT set status=FAILED. Only Razorpay-trusted evidence
+ *    (webhook or server-side fetch) causes failure transitions.
+ *
+ * 4. RETRY ON CREATED: createBookingOrder returns existing CREATED payment if one
+ *    exists for the same request (checkout dismiss retry). Creates a new order only
+ *    if no active non-failed payment exists.
+ *
+ * 5. GARAGE EARNINGS: totalEarnings preserved (SUCCESS+DEMO_PAID for API compat).
+ *    realEarnings added (SUCCESS only) to separate actual revenue from demo.
  */
 @Slf4j
 @Service
@@ -65,9 +64,8 @@ public class PaymentService {
     @Value("${app.demo-mode:false}")
     private boolean demoMode;
 
-    // Statuses that block a new payment order for the same request+type.
-    // INTENTIONAL IMPROVEMENT: includes CREATED (MERN only blocks SUCCESS/PENDING,
-    // which allowed multiple Razorpay orders if the first stayed in CREATED state).
+    // Statuses that mean the booking order is already in progress or complete.
+    // A FAILED payment is NOT in this list — it allows a legitimate retry.
     private static final List<PaymentStatus> BLOCKING_STATUSES =
             List.of(PaymentStatus.CREATED, PaymentStatus.PENDING, PaymentStatus.SUCCESS,
                     PaymentStatus.DEMO_PAID);
@@ -75,9 +73,15 @@ public class PaymentService {
     // ── POST /api/payments/create-booking-order ───────────────────────────────
 
     /**
-     * Creates a Razorpay order for the ₹99 booking fee.
-     * Amount is ALWAYS read from request.bookingFee — never from the frontend.
-     * Prevents duplicate active orders with CREATED/PENDING/SUCCESS check.
+     * Creates (or reuses) a Razorpay order for the booking fee.
+     *
+     * Retry strategy (checkout-dismiss fix):
+     *   If a CREATED payment already exists for this request, return its existing
+     *   order details. This lets a user who dismissed Checkout retry without creating
+     *   a duplicate Razorpay order.
+     *
+     * New order is created only when no active (CREATED/PENDING/SUCCESS) payment
+     * exists for this request+type. FAILED payments do not block a retry.
      */
     @Transactional
     public CreateOrderResponse createBookingOrder(Long userId, String requestIdStr) {
@@ -91,25 +95,42 @@ public class PaymentService {
                     "Payment already completed or request not in payment-pending state");
         }
 
-        // Duplicate prevention — includes CREATED to fix MERN gap
-        if (paymentRepository.existsByRequestIdAndTypeAndStatusIn(
-                requestId, PaymentType.BOOKING_FEE, BLOCKING_STATUSES)) {
-            throw ApiException.badRequest("Payment already exists for this request");
+        // Check for an already-active payment for this request
+        Optional<Payment> existingOpt = paymentRepository
+                .findActiveByRequestIdAndType(requestId, PaymentType.BOOKING_FEE);
+
+        if (existingOpt.isPresent()) {
+            Payment existing = existingOpt.get();
+
+            // Already SUCCESS/DEMO_PAID — booking fee was paid
+            if (existing.getStatus() == PaymentStatus.SUCCESS
+                    || existing.getStatus() == PaymentStatus.DEMO_PAID) {
+                throw ApiException.badRequest("Payment already completed for this request");
+            }
+
+            // CREATED or PENDING — Checkout was dismissed; reuse the existing Razorpay order
+            // This avoids creating multiple Razorpay orders for the same booking
+            log.info("Reusing existing payment {} orderId={} for request {}",
+                    existing.getId(), existing.getRazorpayOrderId(), requestId);
+            return CreateOrderResponse.builder()
+                    .orderId(existing.getRazorpayOrderId())
+                    .amount(existing.getAmount()
+                            .multiply(BigDecimal.valueOf(100)).longValue())
+                    .currency("INR")
+                    .paymentId(existing.getId().toString())
+                    .build();
         }
 
         User user = userRepository.findById(userId).orElseThrow();
 
         BigDecimal bookingFee = request.getBookingFee();
-        int amountInPaise = bookingFee.multiply(BigDecimal.valueOf(100))
-                .intValueExact();  // exact conversion; fails if fractional paise
+        int amountInPaise = bookingFee.multiply(BigDecimal.valueOf(100)).intValueExact();
 
-        // Create Razorpay order
         Order rzpOrder = razorpayService.createOrder(amountInPaise,
                 "booking_" + requestId + "_" + System.currentTimeMillis());
 
         String razorpayOrderId = rzpOrder.get("id");
 
-        // Persist payment record
         Payment payment = Payment.builder()
                 .user(user)
                 .request(request)
@@ -136,19 +157,17 @@ public class PaymentService {
     /**
      * Verifies a Razorpay payment callback.
      *
-     * Security steps:
+     * Security steps (all must pass before marking SUCCESS):
      * 1. Locate payment by DB ID + userId (prevents cross-user access).
-     * 2. Verify stored razorpayOrderId == submitted orderId (prevents cross-order spoofing).
-     * 3. Verify HMAC-SHA256(orderId|paymentId, KEY_SECRET).
-     * 4. Reject duplicate verification (already SUCCESS).
-     * 5. Persist razorpayPaymentId + signature + SUCCESS.
-     * 6. Transition request status (GARAGE_SELECTED or BROADCASTED).
-     * 7. Send notifications.
+     * 2. Verify stored razorpayOrderId == submitted orderId (cross-order spoofing guard).
+     * 3. Verify HMAC signature — if invalid, return 400 WITHOUT mutating payment status.
+     * 4. Fetch payment from Razorpay API to confirm status=captured (server-side truth).
+     * 5. Verify fetched payment's order_id matches stored orderId.
+     * 6. Verify captured amount matches stored amount.
+     * 7. Mark SUCCESS and persist Razorpay IDs.
+     * 8. Call shared idempotent fulfillBookingPayment (request transition + notifications).
      *
-     * NOTE: Razorpay Standard Checkout with payment_capture=1 auto-captures.
-     * Signature verification is the authoritative proof for Standard Checkout.
-     * Signature is HMAC-SHA256(orderId + "|" + paymentId, KEY_SECRET) — only
-     * Razorpay can produce this for a real captured payment.
+     * API failures during step 4: return 503, do not change payment status.
      */
     @Transactional
     public PaymentDto verifyPayment(Long userId, VerifyPaymentRequest req) {
@@ -157,35 +176,79 @@ public class PaymentService {
         Payment payment = paymentRepository.findByIdAndUserId(paymentDbId, userId)
                 .orElseThrow(() -> ApiException.notFound("Payment not found"));
 
-        // Verify stored orderId matches submitted orderId (cross-order spoofing guard)
+        // Step 2: Cross-order spoofing guard
         if (!req.orderId().equals(payment.getRazorpayOrderId())) {
-            log.warn("Order ID mismatch: submitted={} stored={}",
-                    req.orderId(), payment.getRazorpayOrderId());
+            log.warn("verifyPayment: orderId mismatch — possible spoofing attempt");
             throw ApiException.badRequest("Invalid payment details");
         }
 
-        // Reject duplicate verification
+        // Step 3: Idempotent — already verified
         if (payment.getStatus() == PaymentStatus.SUCCESS
                 || payment.getStatus() == PaymentStatus.DEMO_PAID) {
-            throw ApiException.badRequest("Payment already verified");
+            return PaymentDto.from(payment);
         }
 
-        // Verify HMAC-SHA256 signature
+        // Step 3: Verify HMAC signature — DOES NOT mutate status on failure
         if (!razorpayService.verifySignature(
                 req.orderId(), req.paymentId(), req.signature())) {
-            payment.setStatus(PaymentStatus.FAILED);
-            payment.setFailureReason("Invalid signature");
-            paymentRepository.save(payment);
+            // Log security event without exposing any secret material
+            log.warn("verifyPayment: invalid signature for paymentId={} — not mutating status",
+                    paymentDbId);
             throw ApiException.badRequest("Invalid payment signature");
         }
 
-        // Mark payment SUCCESS and persist Razorpay IDs
+        // Step 4: Fetch payment from Razorpay to confirm capture status
+        com.razorpay.Payment rzpPayment = razorpayService.fetchPayment(req.paymentId());
+        if (rzpPayment == null) {
+            // Razorpay API unavailable — do not change payment status
+            log.error("verifyPayment: could not fetch payment from Razorpay for paymentId={}",
+                    req.paymentId());
+            throw ApiException.internal(
+                    "Payment gateway unavailable — please try again or contact support");
+        }
+
+        String rzpStatus  = rzpPayment.get("status");
+        String rzpOrderId = rzpPayment.get("order_id");
+
+        // Step 5: Verify order association
+        if (!req.orderId().equals(rzpOrderId)) {
+            log.warn("verifyPayment: Razorpay order_id mismatch: submitted={} fetched={}",
+                    req.orderId(), rzpOrderId);
+            throw ApiException.badRequest("Payment order mismatch");
+        }
+
+        // Step 6: Verify captured status
+        if (!"captured".equals(rzpStatus)) {
+            log.warn("verifyPayment: payment not captured, status={} paymentId={}",
+                    rzpStatus, req.paymentId());
+            String userMessage = switch (rzpStatus) {
+                case "authorized" -> "Payment is authorized but not yet captured — please wait";
+                case "failed"     -> "Payment failed. Please try again.";
+                default            -> "Payment not completed (status: " + rzpStatus + ")";
+            };
+            throw ApiException.badRequest(userMessage);
+        }
+
+        // Step 6b: Verify amount
+        Number rzpAmount = rzpPayment.get("amount");
+        if (rzpAmount != null) {
+            long expectedPaise = payment.getAmount()
+                    .multiply(BigDecimal.valueOf(100)).longValue();
+            long actualPaise   = rzpAmount.longValue();
+            if (actualPaise != expectedPaise) {
+                log.error("verifyPayment: amount mismatch — expected={} actual={} paymentId={}",
+                        expectedPaise, actualPaise, paymentDbId);
+                throw ApiException.badRequest("Payment amount mismatch");
+            }
+        }
+
+        // Step 7: Mark SUCCESS and persist
         payment.setRazorpayPaymentId(req.paymentId());
         payment.setRazorpaySignature(req.signature());
         payment.setStatus(PaymentStatus.SUCCESS);
         paymentRepository.save(payment);
 
-        // Transition request and send notifications
+        // Step 8: Fulfil booking (idempotent — also called from webhook)
         fulfillBookingPayment(payment, userId);
 
         log.info("Payment verified paymentId={} requestId={}",
@@ -197,21 +260,17 @@ public class PaymentService {
 
     /**
      * Handles Razorpay webhook events.
+     * Raw body must be the exact bytes received — not reserialised JSON.
      *
-     * IMPORTANT: rawBody must be the exact bytes received from Razorpay.
-     * Do NOT deserialize-then-reserialize before calling this method.
-     *
-     * Idempotency:
-     *   payment.captured → only transitions CREATED/PENDING → SUCCESS; already-SUCCESS skipped.
-     *   payment.failed   → only transitions CREATED/PENDING → FAILED; already-SUCCESS protected.
+     * payment.captured: marks SUCCESS + calls fulfillBookingPayment.
+     * payment.failed:   marks FAILED only if not already SUCCESS (never downgrades).
      */
     public void handleWebhook(String rawBody, String razorpaySignature) {
-        // 1. Verify webhook signature FIRST — before parsing any payload
+        // Verify signature FIRST
         if (!razorpayService.verifyWebhookSignature(rawBody, razorpaySignature)) {
             throw ApiException.badRequest("Invalid webhook signature");
         }
 
-        // 2. Parse event (only after verified)
         org.json.JSONObject payload = new org.json.JSONObject(rawBody);
         String event = payload.optString("event");
 
@@ -236,16 +295,17 @@ public class PaymentService {
         String razorpayOrderId   = paymentEntity.optString("order_id");
 
         switch (event) {
-            case "payment.captured" -> handleWebhookCaptured(razorpayPaymentId, razorpayOrderId);
-            case "payment.failed"   -> handleWebhookFailed(
-                    razorpayOrderId, paymentEntity.optString("error_description"));
+            case "payment.captured" ->
+                    handleWebhookCaptured(razorpayPaymentId, razorpayOrderId);
+            case "payment.failed"   ->
+                    handleWebhookFailed(razorpayOrderId,
+                            paymentEntity.optString("error_description"));
             default -> log.debug("Unhandled Razorpay webhook event: {}", event);
         }
     }
 
     @Transactional
     protected void handleWebhookCaptured(String razorpayPaymentId, String razorpayOrderId) {
-        // Locate payment by paymentId first, then by orderId
         Payment payment = paymentRepository.findByRazorpayPaymentId(razorpayPaymentId)
                 .or(() -> paymentRepository.findByRazorpayOrderId(razorpayOrderId))
                 .orElse(null);
@@ -256,22 +316,28 @@ public class PaymentService {
             return;
         }
 
-        // Idempotent: skip if already SUCCESS
+        // Idempotent: skip if already SUCCESS (verifyPayment may have got there first)
         if (payment.getStatus() == PaymentStatus.SUCCESS) {
             log.debug("Webhook payment.captured: payment {} already SUCCESS — skipping",
                     payment.getId());
             return;
         }
 
-        // Only update if in a non-terminal state
         if (payment.getStatus() == PaymentStatus.CREATED
                 || payment.getStatus() == PaymentStatus.PENDING) {
-            payment.setStatus(PaymentStatus.SUCCESS);
             if (razorpayPaymentId != null && !razorpayPaymentId.isBlank()) {
                 payment.setRazorpayPaymentId(razorpayPaymentId);
             }
+            payment.setStatus(PaymentStatus.SUCCESS);
             paymentRepository.save(payment);
-            log.info("Webhook payment.captured: payment {} → SUCCESS", payment.getId());
+
+            // ── FIXED: webhook now also fulfils the booking ───────────────────
+            // If frontend verify ran first: fulfillBookingPayment is idempotent, skips.
+            // If webhook runs first: request transition happens here.
+            fulfillBookingPayment(payment, null);
+
+            log.info("Webhook payment.captured: payment {} → SUCCESS + fulfilment triggered",
+                    payment.getId());
         }
     }
 
@@ -296,8 +362,7 @@ public class PaymentService {
         payment.setStatus(PaymentStatus.FAILED);
         payment.setFailureReason(reason);
         paymentRepository.save(payment);
-        log.info("Webhook payment.failed: payment {} → FAILED, reason={}",
-                payment.getId(), reason);
+        log.info("Webhook payment.failed: payment {} → FAILED", payment.getId());
     }
 
     // ── POST /api/payments/demo/create-order ─────────────────────────────────
@@ -313,14 +378,11 @@ public class PaymentService {
         AssistanceRequest request = requestRepository.findByIdAndUserId(requestId, userId)
                 .orElseThrow(() -> ApiException.notFound("Request not found"));
 
-        // Allow DRAFT (transitions to PAYMENT_PENDING) or PAYMENT_PENDING
         if (request.getStatus() != RequestStatus.PAYMENT_PENDING
                 && request.getStatus() != RequestStatus.DRAFT) {
-            throw ApiException.badRequest(
-                    "Payment already completed or request invalid");
+            throw ApiException.badRequest("Payment already completed or request invalid");
         }
 
-        // Duplicate prevention
         if (paymentRepository.existsByRequestIdAndTypeAndStatusIn(
                 requestId, PaymentType.DEMO_BOOKING_FEE,
                 List.of(PaymentStatus.SUCCESS, PaymentStatus.DEMO_PAID,
@@ -328,7 +390,6 @@ public class PaymentService {
             throw ApiException.badRequest("Payment already exists for this request");
         }
 
-        // Advance DRAFT → PAYMENT_PENDING
         if (request.getStatus() == RequestStatus.DRAFT) {
             request.addStatusHistory(RequestStatus.PAYMENT_PENDING, userId,
                     "Demo payment initiated");
@@ -380,7 +441,6 @@ public class PaymentService {
             throw ApiException.badRequest("Not a valid demo payment");
         }
 
-        // Idempotent
         if (payment.getStatus() == PaymentStatus.DEMO_PAID) {
             throw ApiException.badRequest("Demo payment already confirmed");
         }
@@ -389,7 +449,6 @@ public class PaymentService {
         payment.setRazorpayPaymentId("demo_pay_" + System.currentTimeMillis());
         paymentRepository.save(payment);
 
-        // Transition request
         fulfillBookingPayment(payment, userId);
 
         log.info("Demo payment confirmed paymentId={}", payment.getId());
@@ -407,9 +466,11 @@ public class PaymentService {
     // ── GET /api/payments/garage ──────────────────────────────────────────────
 
     /**
-     * Garage earnings — SUCCESS and DEMO_PAID, mirroring the original:
-     *   Payment.find({ garageId, status: { $in: [SUCCESS, DEMO_PAID] } })
-     * totalEarnings is the sum of amounts for those payments.
+     * Garage payment history.
+     *
+     * totalEarnings = SUCCESS + DEMO_PAID (preserves original MERN contract).
+     * realEarnings  = SUCCESS only (actual collected revenue, excluding demo).
+     * Both are returned. Frontend can display either as appropriate.
      */
     @Transactional(readOnly = true)
     public GaragePaymentSummaryDto getGaragePayments(Long ownerId) {
@@ -425,9 +486,15 @@ public class PaymentService {
                 .map(Payment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
+        BigDecimal real = payments.stream()
+                .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                .map(Payment::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
         return GaragePaymentSummaryDto.builder()
                 .payments(payments.stream().map(PaymentDto::from).toList())
                 .totalEarnings(total)
+                .realEarnings(real)
                 .build();
     }
 
@@ -457,35 +524,20 @@ public class PaymentService {
 
     // ── POST /api/payments/create-final-order (PENDING QUOTATION MODULE) ─────
 
-    /**
-     * Final service payment — PENDING delivery of the Java Quotation module.
-     *
-     * Required contract (from original Node.js):
-     *   Body: { requestId }
-     *   Finds approved Quotation for the request.
-     *   Amount = quotation.totalAmount (server-side, never from frontend).
-     *   Creates Razorpay order and Payment record (FINAL_SERVICE_PAYMENT).
-     *
-     * This method will be completed when QuotationRepository is available.
-     * Throws 503 until then to give a clear error rather than a silent gap.
-     *
-     * @see com.garagemate.api.domain.quotation.QuotationRepository (not yet created)
-     */
     public CreateOrderResponse createFinalOrder(Long userId, String requestIdStr) {
         throw ApiException.internal(
                 "Final service payment is not yet available — Quotation module required");
     }
 
-    // ── Shared request-transition helper ──────────────────────────────────────
+    // ── Shared idempotent fulfilment ──────────────────────────────────────────
 
     /**
-     * Called after both live booking-fee verification and demo confirmation.
-     * Mirrors the original Node.js verifyPayment BOOKING_FEE branch exactly:
-     *   - If request.garageId set → GARAGE_SELECTED + notify garage (REQUEST_CREATED)
-     *   - If no garageId → BROADCASTED + notify nearby garages (REQUEST_BROADCASTED)
+     * Called from BOTH verifyPayment AND handleWebhookCaptured.
+     * Idempotent: if request is already past PAYMENT_PENDING, skips silently.
+     * This prevents duplicate request transitions and notifications regardless of
+     * which path (frontend verify vs webhook) triggers fulfilment first.
      *
-     * Idempotent: if the request is already past PAYMENT_PENDING (e.g. webhook
-     * already transitioned it), skips the transition to avoid double-processing.
+     * @param updatedById may be null when called from webhook (no authenticated user)
      */
     private void fulfillBookingPayment(Payment payment, Long updatedById) {
         AssistanceRequest request = requestRepository
@@ -498,7 +550,7 @@ public class PaymentService {
             return;
         }
 
-        // Idempotent guard — webhook may have already transitioned the request
+        // Idempotent guard — if already past PAYMENT_PENDING, fulfilment already ran
         if (request.getStatus() != RequestStatus.PAYMENT_PENDING
                 && request.getStatus() != RequestStatus.DRAFT) {
             log.debug("fulfillBookingPayment: request {} already in status {} — skipping",
@@ -507,12 +559,10 @@ public class PaymentService {
         }
 
         if (request.getGarage() != null) {
-            // Direct garage request
             request.addStatusHistory(RequestStatus.GARAGE_SELECTED, updatedById,
                     "Booking fee paid — direct garage request");
             requestRepository.save(request);
 
-            // Notify garage owner
             Long garageOwnerId = request.getGarage().getOwner() != null
                     ? request.getGarage().getOwner().getId() : null;
             if (garageOwnerId != null) {
@@ -524,17 +574,9 @@ public class PaymentService {
                         "/garage/requests/" + request.getId());
             }
         } else {
-            // Broadcast
             request.addStatusHistory(RequestStatus.BROADCASTED, updatedById,
                     "Booking fee paid — broadcasting to eligible garages");
             requestRepository.save(request);
-
-            // The original notifies nearby garages here via MongoDB $near.
-            // In Java, the geo-feed query is in GarageRepository.findNearbyIds.
-            // Nearby garage notification is deferred to Phase 5 (STOMP) since
-            // garages poll GET /api/requests/garage which applies the geo-filter.
-            // This matches the agreed architecture where geo-based notifications
-            // are deferred alongside STOMP real-time events.
             log.info("Request {} BROADCASTED — garage poll will surface it via geo-feed",
                     request.getId());
         }

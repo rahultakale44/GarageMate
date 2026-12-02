@@ -22,6 +22,19 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
     List<Payment> findByGarageIdAndStatusInOrderByCreatedAtDesc(
             Long garageId, List<PaymentStatus> statuses);
 
+    /**
+     * Finds an active (non-failed, non-terminal) payment for a request+type.
+     * Used to implement retry: returns CREATED/PENDING/SUCCESS payments.
+     * FAILED payments are excluded so the user can legitimately retry.
+     */
+    @org.springframework.data.jpa.repository.Query(
+        "SELECT p FROM Payment p WHERE p.request.id = :requestId " +
+        "AND p.type = :type " +
+        "AND p.status IN ('CREATED','PENDING','SUCCESS','DEMO_PAID') " +
+        "ORDER BY p.createdAt DESC")
+    java.util.Optional<Payment> findActiveByRequestIdAndType(
+            Long requestId, PaymentType type);
+
     Optional<Payment> findByRazorpayOrderId(String razorpayOrderId);
     Optional<Payment> findByRazorpayPaymentId(String razorpayPaymentId);
 

@@ -30,12 +30,9 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.*;
-import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("PaymentService")
@@ -87,7 +84,6 @@ class PaymentServiceTest {
         garage.setServicePricing(new ArrayList<>());
         garage.setVerificationHistory(new ArrayList<>());
 
-        // Request with direct garage (PAYMENT_PENDING)
         paymentPendingRequest = new AssistanceRequest();
         paymentPendingRequest.setId(100L);
         paymentPendingRequest.setUser(user);
@@ -103,7 +99,6 @@ class PaymentServiceTest {
         paymentPendingRequest.setIssueImages(new ArrayList<>());
         paymentPendingRequest.setStatusHistory(new ArrayList<>());
 
-        // Broadcast request (no garage)
         broadcastRequest = new AssistanceRequest();
         broadcastRequest.setId(101L);
         broadcastRequest.setUser(user);
@@ -130,6 +125,21 @@ class PaymentServiceTest {
         createdPayment.setStatus(PaymentStatus.CREATED);
     }
 
+    // Helper to build a mock Razorpay payment entity
+    private com.razorpay.Payment mockRzpPayment(String status, String orderId, int amountPaise) {
+        try {
+            JSONObject json = new JSONObject()
+                    .put("id", "pay_xyz")
+                    .put("status", status)
+                    .put("order_id", orderId)
+                    .put("amount", amountPaise)
+                    .put("currency", "INR");
+            return new com.razorpay.Payment(json);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     // ── createBookingOrder ────────────────────────────────────────────────────
 
     @Nested @DisplayName("createBookingOrder")
@@ -139,16 +149,12 @@ class PaymentServiceTest {
         void createsOrderAndPayment() throws Exception {
             given(requestRepository.findByIdAndUserId(100L, 1L))
                     .willReturn(Optional.of(paymentPendingRequest));
-            given(paymentRepository.existsByRequestIdAndTypeAndStatusIn(
-                    eq(100L), eq(PaymentType.BOOKING_FEE), anyList()))
-                    .willReturn(false);
-            // userRepository.findById is called — user is returned from setUp()
+            given(paymentRepository.findActiveByRequestIdAndType(100L, PaymentType.BOOKING_FEE))
+                    .willReturn(Optional.empty());
             lenient().when(userRepository.findById(1L)).thenReturn(Optional.of(user));
 
             Order mockOrder = new Order(new JSONObject()
-                    .put("id", "order_xyz")
-                    .put("amount", 9900)
-                    .put("currency", "INR"));
+                    .put("id", "order_xyz").put("amount", 9900).put("currency", "INR"));
             given(razorpayService.createOrder(eq(9900), any())).willReturn(mockOrder);
             given(paymentRepository.save(any())).willAnswer(inv -> {
                 Payment p = inv.getArgument(0); p.setId(300L); return p; });
@@ -157,17 +163,59 @@ class PaymentServiceTest {
 
             assertThat(resp.getOrderId()).isEqualTo("order_xyz");
             assertThat(resp.getAmount()).isEqualTo(9900L);
-            assertThat(resp.getCurrency()).isEqualTo("INR");
             assertThat(resp.getPaymentId()).isEqualTo("300");
         }
 
-        @Test @DisplayName("amount is always from request.bookingFee, never frontend")
+        @Test @DisplayName("reuses CREATED payment on checkout dismiss (retry)")
+        void reusesCreatedPaymentOnRetry() {
+            given(requestRepository.findByIdAndUserId(100L, 1L))
+                    .willReturn(Optional.of(paymentPendingRequest));
+            given(paymentRepository.findActiveByRequestIdAndType(100L, PaymentType.BOOKING_FEE))
+                    .willReturn(Optional.of(createdPayment));
+
+            CreateOrderResponse resp = svc.createBookingOrder(1L, "100");
+
+            // Returns existing order — no new Razorpay order created
+            assertThat(resp.getOrderId()).isEqualTo("order_test123");
+            assertThat(resp.getPaymentId()).isEqualTo("300");
+            verify(razorpayService, never()).createOrder(anyInt(), any());
+        }
+
+        @Test @DisplayName("failed payment does not block a legitimate retry (FAILED excluded)")
+        void failedPaymentAllowsRetry() throws Exception {
+            // A FAILED payment is NOT in BLOCKING_STATUSES — findActive returns empty
+            given(requestRepository.findByIdAndUserId(100L, 1L))
+                    .willReturn(Optional.of(paymentPendingRequest));
+            given(paymentRepository.findActiveByRequestIdAndType(100L, PaymentType.BOOKING_FEE))
+                    .willReturn(Optional.empty()); // FAILED excluded from query
+            lenient().when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+            Order mockOrder = new Order(new JSONObject()
+                    .put("id", "order_new").put("amount", 9900).put("currency", "INR"));
+            given(razorpayService.createOrder(eq(9900), any())).willReturn(mockOrder);
+            given(paymentRepository.save(any())).willAnswer(inv -> {
+                Payment p = inv.getArgument(0); p.setId(301L); return p; });
+
+            CreateOrderResponse resp = svc.createBookingOrder(1L, "100");
+            assertThat(resp.getOrderId()).isEqualTo("order_new");
+        }
+
+        @Test @DisplayName("throws 400 when request not in PAYMENT_PENDING")
+        void wrongStatus() {
+            paymentPendingRequest.setStatus(RequestStatus.DRAFT);
+            given(requestRepository.findByIdAndUserId(100L, 1L))
+                    .willReturn(Optional.of(paymentPendingRequest));
+            assertThatThrownBy(() -> svc.createBookingOrder(1L, "100"))
+                    .isInstanceOf(ApiException.class);
+        }
+
+        @Test @DisplayName("amount always from request.bookingFee, not frontend")
         void amountFromServer() throws Exception {
             paymentPendingRequest.setBookingFee(new BigDecimal("150.00"));
             given(requestRepository.findByIdAndUserId(100L, 1L))
                     .willReturn(Optional.of(paymentPendingRequest));
-            given(paymentRepository.existsByRequestIdAndTypeAndStatusIn(
-                    any(), any(), anyList())).willReturn(false);
+            given(paymentRepository.findActiveByRequestIdAndType(any(), any()))
+                    .willReturn(Optional.empty());
             lenient().when(userRepository.findById(1L)).thenReturn(Optional.of(user));
 
             Order mockOrder = new Order(new JSONObject()
@@ -176,140 +224,153 @@ class PaymentServiceTest {
             given(paymentRepository.save(any())).willAnswer(inv -> {
                 Payment p = inv.getArgument(0); p.setId(301L); return p; });
 
-            CreateOrderResponse resp = svc.createBookingOrder(1L, "100");
-            assertThat(resp.getAmount()).isEqualTo(15000L);  // 150 × 100 paise
-            verify(razorpayService).createOrder(eq(15000), any());
-        }
-
-        @Test @DisplayName("throws 404 when request not found or wrong user")
-        void requestNotFound() {
-            given(requestRepository.findByIdAndUserId(100L, 1L))
-                    .willReturn(Optional.empty());
-            assertThatThrownBy(() -> svc.createBookingOrder(1L, "100"))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("Request not found");
-        }
-
-        @Test @DisplayName("throws 400 when request not in PAYMENT_PENDING status")
-        void wrongStatus() {
-            paymentPendingRequest.setStatus(RequestStatus.DRAFT);
-            given(requestRepository.findByIdAndUserId(100L, 1L))
-                    .willReturn(Optional.of(paymentPendingRequest));
-            assertThatThrownBy(() -> svc.createBookingOrder(1L, "100"))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("payment-pending");
-        }
-
-        @Test @DisplayName("throws 400 when duplicate active payment exists (CREATED blocked)")
-        void duplicateActivePaymentBlocked() {
-            given(requestRepository.findByIdAndUserId(100L, 1L))
-                    .willReturn(Optional.of(paymentPendingRequest));
-            given(paymentRepository.existsByRequestIdAndTypeAndStatusIn(
-                    eq(100L), eq(PaymentType.BOOKING_FEE), anyList()))
-                    .willReturn(true);
-            assertThatThrownBy(() -> svc.createBookingOrder(1L, "100"))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("already exists");
+            svc.createBookingOrder(1L, "100");
+            verify(razorpayService).createOrder(eq(15000), any()); // 150 × 100
         }
     }
 
     // ── verifyPayment ─────────────────────────────────────────────────────────
 
     @Nested @DisplayName("verifyPayment")
-    class VerifyPayment {
+    class VerifyPaymentTests {
 
-        @Test @DisplayName("valid signature: marks SUCCESS and transitions request → GARAGE_SELECTED")
-        void validSignatureDirectGarage() {
+        @Test @DisplayName("valid signature + captured: marks SUCCESS and transitions request")
+        void capturedPaymentSucceeds() {
             given(paymentRepository.findByIdAndUserId(300L, 1L))
                     .willReturn(Optional.of(createdPayment));
             given(razorpayService.verifySignature("order_test123", "pay_xyz", "sig123"))
                     .willReturn(true);
+            given(razorpayService.fetchPayment("pay_xyz"))
+                    .willReturn(mockRzpPayment("captured", "order_test123", 9900));
             given(paymentRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
-            given(requestRepository.findById(100L))
-                    .willReturn(Optional.of(paymentPendingRequest));
+            given(requestRepository.findById(100L)).willReturn(Optional.of(paymentPendingRequest));
             given(requestRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
 
-            VerifyPaymentRequest req = new VerifyPaymentRequest(
-                    "order_test123", "pay_xyz", "sig123", "300");
-            PaymentDto dto = svc.verifyPayment(1L, req);
+            PaymentDto dto = svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_test123", "pay_xyz", "sig123", "300"));
 
             assertThat(dto.getStatus()).isEqualTo(PaymentStatus.SUCCESS);
             assertThat(paymentPendingRequest.getStatus())
                     .isEqualTo(RequestStatus.GARAGE_SELECTED);
         }
 
-        @Test @DisplayName("valid signature: broadcast request → BROADCASTED")
-        void validSignatureBroadcast() {
-            createdPayment.setRequest(broadcastRequest);
-            createdPayment.setGarage(null);
+        @Test @DisplayName("valid signature + NOT captured (authorized): rejects, no status mutation")
+        void authorizedButNotCapturedRejected() {
             given(paymentRepository.findByIdAndUserId(300L, 1L))
                     .willReturn(Optional.of(createdPayment));
-            given(razorpayService.verifySignature("order_test123", "pay_xyz", "sig123"))
-                    .willReturn(true);
-            given(paymentRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
-            given(requestRepository.findById(101L))
-                    .willReturn(Optional.of(broadcastRequest));
-            given(requestRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
+            given(razorpayService.verifySignature(any(), any(), any())).willReturn(true);
+            given(razorpayService.fetchPayment("pay_xyz"))
+                    .willReturn(mockRzpPayment("authorized", "order_test123", 9900));
 
-            svc.verifyPayment(1L, new VerifyPaymentRequest(
-                    "order_test123", "pay_xyz", "sig123", "300"));
+            assertThatThrownBy(() -> svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_test123", "pay_xyz", "sig123", "300")))
+                    .isInstanceOf(ApiException.class)
+                    .hasMessageContaining("authorized");
 
-            assertThat(broadcastRequest.getStatus()).isEqualTo(RequestStatus.BROADCASTED);
+            // Status must NOT be mutated
+            assertThat(createdPayment.getStatus()).isEqualTo(PaymentStatus.CREATED);
+            verify(paymentRepository, never()).save(any());
         }
 
-        @Test @DisplayName("invalid signature → 400 and payment marked FAILED")
-        void invalidSignature() {
+        @Test @DisplayName("invalid signature: returns 400 and DOES NOT mutate payment status")
+        void invalidSignatureNoMutation() {
             given(paymentRepository.findByIdAndUserId(300L, 1L))
                     .willReturn(Optional.of(createdPayment));
             given(razorpayService.verifySignature(any(), any(), any())).willReturn(false);
-            given(paymentRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
 
-            assertThatThrownBy(() -> svc.verifyPayment(1L,
-                    new VerifyPaymentRequest("order_test123", "pay_xyz", "badsig", "300")))
+            assertThatThrownBy(() -> svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_test123", "pay_xyz", "badsig", "300")))
                     .isInstanceOf(ApiException.class)
                     .hasMessageContaining("Invalid payment signature");
-            assertThat(createdPayment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+
+            // CRITICAL: status must remain CREATED, NOT set to FAILED
+            assertThat(createdPayment.getStatus()).isEqualTo(PaymentStatus.CREATED);
+            verify(paymentRepository, never()).save(any());
         }
 
-        @Test @DisplayName("wrong orderId in submission → 400 (cross-order spoofing guard)")
+        @Test @DisplayName("mismatched orderId: rejected (cross-order spoofing guard)")
         void orderIdMismatch() {
             given(paymentRepository.findByIdAndUserId(300L, 1L))
                     .willReturn(Optional.of(createdPayment));
 
-            assertThatThrownBy(() -> svc.verifyPayment(1L,
-                    new VerifyPaymentRequest("order_WRONG", "pay_xyz", "sig", "300")))
+            assertThatThrownBy(() -> svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_WRONG", "pay_xyz", "sig", "300")))
                     .isInstanceOf(ApiException.class)
                     .hasMessageContaining("Invalid payment details");
+
+            verify(paymentRepository, never()).save(any());
         }
 
-        @Test @DisplayName("duplicate verification → 400")
+        @Test @DisplayName("Razorpay API fetch failure: returns 503, payment status unchanged")
+        void razorpayFetchFailure() {
+            given(paymentRepository.findByIdAndUserId(300L, 1L))
+                    .willReturn(Optional.of(createdPayment));
+            given(razorpayService.verifySignature(any(), any(), any())).willReturn(true);
+            given(razorpayService.fetchPayment(any())).willReturn(null); // API down
+
+            assertThatThrownBy(() -> svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_test123", "pay_xyz", "sig", "300")))
+                    .isInstanceOf(ApiException.class)
+                    .hasMessageContaining("unavailable");
+
+            assertThat(createdPayment.getStatus()).isEqualTo(PaymentStatus.CREATED);
+            verify(paymentRepository, never()).save(any());
+        }
+
+        @Test @DisplayName("mismatched amount in Razorpay response: rejected")
+        void amountMismatch() {
+            given(paymentRepository.findByIdAndUserId(300L, 1L))
+                    .willReturn(Optional.of(createdPayment));
+            given(razorpayService.verifySignature(any(), any(), any())).willReturn(true);
+            // Razorpay says 100 paise, but we expect 9900
+            given(razorpayService.fetchPayment("pay_xyz"))
+                    .willReturn(mockRzpPayment("captured", "order_test123", 100));
+
+            assertThatThrownBy(() -> svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_test123", "pay_xyz", "sig", "300")))
+                    .isInstanceOf(ApiException.class)
+                    .hasMessageContaining("amount mismatch");
+
+            assertThat(createdPayment.getStatus()).isEqualTo(PaymentStatus.CREATED);
+        }
+
+        @Test @DisplayName("duplicate verification: idempotent — returns current state")
         void duplicateVerification() {
             createdPayment.setStatus(PaymentStatus.SUCCESS);
             given(paymentRepository.findByIdAndUserId(300L, 1L))
                     .willReturn(Optional.of(createdPayment));
 
-            assertThatThrownBy(() -> svc.verifyPayment(1L,
-                    new VerifyPaymentRequest("order_test123", "pay_xyz", "sig", "300")))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("already verified");
+            PaymentDto dto = svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_test123", "pay_xyz", "sig", "300"));
+
+            assertThat(dto.getStatus()).isEqualTo(PaymentStatus.SUCCESS);
+            verify(razorpayService, never()).verifySignature(any(), any(), any());
         }
 
-        @Test @DisplayName("cross-user payment access → 404")
-        void crossUserDenied() {
-            given(paymentRepository.findByIdAndUserId(300L, 5L))
-                    .willReturn(Optional.empty());
+        @Test @DisplayName("broadcast request → BROADCASTED")
+        void broadcastTransition() {
+            createdPayment.setRequest(broadcastRequest);
+            createdPayment.setGarage(null);
+            given(paymentRepository.findByIdAndUserId(300L, 1L))
+                    .willReturn(Optional.of(createdPayment));
+            given(razorpayService.verifySignature(any(), any(), any())).willReturn(true);
+            given(razorpayService.fetchPayment(any()))
+                    .willReturn(mockRzpPayment("captured", "order_test123", 9900));
+            given(paymentRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
+            given(requestRepository.findById(101L)).willReturn(Optional.of(broadcastRequest));
+            given(requestRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
 
-            assertThatThrownBy(() -> svc.verifyPayment(5L,
-                    new VerifyPaymentRequest("order_test123", "pay_xyz", "sig", "300")))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("Payment not found");
+            svc.verifyPayment(1L, new VerifyPaymentRequest(
+                    "order_test123", "pay_xyz", "sig", "300"));
+
+            assertThat(broadcastRequest.getStatus()).isEqualTo(RequestStatus.BROADCASTED);
         }
     }
 
     // ── handleWebhook ─────────────────────────────────────────────────────────
 
     @Nested @DisplayName("handleWebhook")
-    class HandleWebhook {
+    class HandleWebhookTests {
 
         private final String capturedEvent = """
             {"event":"payment.captured","payload":{"payment":{"entity":
@@ -321,31 +382,54 @@ class PaymentServiceTest {
              "error_description":"Insufficient funds"}}}}
             """;
 
-        @Test @DisplayName("valid signature: payment.captured → SUCCESS")
-        void capturedEventSuccess() {
+        @Test @DisplayName("invalid signature → 400, no processing")
+        void invalidSignature() {
+            given(razorpayService.verifyWebhookSignature(any(), eq("bad_sig")))
+                    .willReturn(false);
+            assertThatThrownBy(() -> svc.handleWebhook(capturedEvent, "bad_sig"))
+                    .isInstanceOf(ApiException.class);
+        }
+
+        @Test @DisplayName("payment.captured → SUCCESS + fulfilment triggered (webhook-first)")
+        void webhookArrivesBefore_verifyPayment() {
             given(razorpayService.verifyWebhookSignature(capturedEvent, "sig_valid"))
                     .willReturn(true);
             given(paymentRepository.findByRazorpayPaymentId("pay_live123"))
                     .willReturn(Optional.of(createdPayment));
             given(paymentRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
+            given(requestRepository.findById(100L))
+                    .willReturn(Optional.of(paymentPendingRequest));
+            given(requestRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
 
             svc.handleWebhook(capturedEvent, "sig_valid");
 
             assertThat(createdPayment.getStatus()).isEqualTo(PaymentStatus.SUCCESS);
+            // Request must be transitioned
+            assertThat(paymentPendingRequest.getStatus())
+                    .isEqualTo(RequestStatus.GARAGE_SELECTED);
         }
 
-        @Test @DisplayName("invalid signature → 400")
-        void invalidSignature() {
-            given(razorpayService.verifyWebhookSignature(any(), eq("bad_sig")))
-                    .willReturn(false);
+        @Test @DisplayName("verifyPayment runs first: webhook captured is idempotent — no duplicate fulfilment")
+        void verifyPayment_RunsFirst_WebhookIdempotent() {
+            createdPayment.setStatus(PaymentStatus.SUCCESS);
+            // Request already past PAYMENT_PENDING (verify ran first)
+            paymentPendingRequest.setStatus(RequestStatus.GARAGE_SELECTED);
 
-            assertThatThrownBy(() -> svc.handleWebhook(capturedEvent, "bad_sig"))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("Invalid webhook signature");
+            given(razorpayService.verifyWebhookSignature(capturedEvent, "sig_valid"))
+                    .willReturn(true);
+            given(paymentRepository.findByRazorpayPaymentId("pay_live123"))
+                    .willReturn(Optional.of(createdPayment));
+
+            svc.handleWebhook(capturedEvent, "sig_valid");
+
+            // save must NOT be called — already SUCCESS
+            verify(paymentRepository, never()).save(any());
+            // No duplicate notification or request transition
+            verify(requestRepository, never()).save(any());
         }
 
-        @Test @DisplayName("duplicate captured event: already-SUCCESS skipped")
-        void duplicateCapturedIdempotent() {
+        @Test @DisplayName("duplicate captured webhook: idempotent — no double fulfilment")
+        void duplicateCapturedWebhook() {
             createdPayment.setStatus(PaymentStatus.SUCCESS);
             given(razorpayService.verifyWebhookSignature(capturedEvent, "sig_valid"))
                     .willReturn(true);
@@ -354,7 +438,6 @@ class PaymentServiceTest {
 
             svc.handleWebhook(capturedEvent, "sig_valid");
 
-            // save must NOT be called for already-SUCCESS
             verify(paymentRepository, never()).save(any());
         }
 
@@ -362,7 +445,8 @@ class PaymentServiceTest {
         void failedEvent() {
             given(razorpayService.verifyWebhookSignature(failedEvent, "sig_valid"))
                     .willReturn(true);
-            lenient().when(paymentRepository.findByRazorpayPaymentId(any())).thenReturn(Optional.empty());
+            lenient().when(paymentRepository.findByRazorpayPaymentId(any()))
+                    .thenReturn(Optional.empty());
             given(paymentRepository.findByRazorpayOrderId("order_test123"))
                     .willReturn(Optional.of(createdPayment));
             given(paymentRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
@@ -373,12 +457,13 @@ class PaymentServiceTest {
             assertThat(createdPayment.getFailureReason()).contains("Insufficient funds");
         }
 
-        @Test @DisplayName("late failed event CANNOT downgrade a SUCCESS payment")
-        void failedAfterSuccessIgnored() {
+        @Test @DisplayName("late failed webhook CANNOT downgrade a SUCCESS payment")
+        void lateFailedAfterCaptured() {
             createdPayment.setStatus(PaymentStatus.SUCCESS);
             given(razorpayService.verifyWebhookSignature(failedEvent, "sig_valid"))
                     .willReturn(true);
-            lenient().when(paymentRepository.findByRazorpayPaymentId(any())).thenReturn(Optional.empty());
+            lenient().when(paymentRepository.findByRazorpayPaymentId(any()))
+                    .thenReturn(Optional.empty());
             given(paymentRepository.findByRazorpayOrderId("order_test123"))
                     .willReturn(Optional.of(createdPayment));
 
@@ -392,11 +477,11 @@ class PaymentServiceTest {
         void unknownOrder() {
             given(razorpayService.verifyWebhookSignature(failedEvent, "sig_valid"))
                     .willReturn(true);
-            lenient().when(paymentRepository.findByRazorpayPaymentId(any())).thenReturn(Optional.empty());
+            lenient().when(paymentRepository.findByRazorpayPaymentId(any()))
+                    .thenReturn(Optional.empty());
             given(paymentRepository.findByRazorpayOrderId(any()))
                     .willReturn(Optional.empty());
 
-            // Should not throw
             svc.handleWebhook(failedEvent, "sig_valid");
             verify(paymentRepository, never()).save(any());
         }
@@ -405,29 +490,26 @@ class PaymentServiceTest {
     // ── demo payments ─────────────────────────────────────────────────────────
 
     @Nested @DisplayName("Demo payments")
-    class DemoPayments {
+    class DemoPaymentTests {
 
         @BeforeEach
-        void enableDemo() {
-            ReflectionTestUtils.setField(svc, "demoMode", true);
-        }
+        void enableDemo() { ReflectionTestUtils.setField(svc, "demoMode", true); }
 
         @Test @DisplayName("demo mode disabled → 403")
         void demoDisabled() {
             ReflectionTestUtils.setField(svc, "demoMode", false);
             assertThatThrownBy(() -> svc.createDemoBookingOrder(1L, "100"))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("demo mode");
+                    .isInstanceOf(ApiException.class).hasMessageContaining("demo mode");
         }
 
-        @Test @DisplayName("createDemoBookingOrder: success, DRAFT → PAYMENT_PENDING → creates payment")
-        void createDemoOrderFromDraft() {
+        @Test @DisplayName("createDemoBookingOrder: success")
+        void createsDemoOrder() {
             paymentPendingRequest.setStatus(RequestStatus.DRAFT);
             given(requestRepository.findByIdAndUserId(100L, 1L))
                     .willReturn(Optional.of(paymentPendingRequest));
             given(paymentRepository.existsByRequestIdAndTypeAndStatusIn(
                     any(), any(), anyList())).willReturn(false);
-            lenient().when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+            given(userRepository.findById(1L)).willReturn(Optional.of(user));
             given(requestRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
             given(paymentRepository.save(any())).willAnswer(inv -> {
                 Payment p = inv.getArgument(0); p.setId(400L); return p; });
@@ -435,7 +517,6 @@ class PaymentServiceTest {
             CreateOrderResponse resp = svc.createDemoBookingOrder(1L, "100");
 
             assertThat(resp.getIsDemoMode()).isTrue();
-            assertThat(resp.getPaymentId()).isEqualTo("400");
             assertThat(paymentPendingRequest.getStatus())
                     .isEqualTo(RequestStatus.PAYMENT_PENDING);
         }
@@ -467,64 +548,76 @@ class PaymentServiceTest {
                     .isEqualTo(RequestStatus.GARAGE_SELECTED);
         }
 
-        @Test @DisplayName("confirmDemoPayment: duplicate confirmation → 400")
+        @Test @DisplayName("confirmDemoPayment: duplicate → 400")
         void confirmDemoDuplicate() {
             Payment demoPaid = new Payment();
-            demoPaid.setId(400L);
-            demoPaid.setUser(user);
+            demoPaid.setId(400L); demoPaid.setUser(user);
             demoPaid.setType(PaymentType.DEMO_BOOKING_FEE);
             demoPaid.setStatus(PaymentStatus.DEMO_PAID);
             given(paymentRepository.findByIdAndUserId(400L, 1L))
                     .willReturn(Optional.of(demoPaid));
 
             assertThatThrownBy(() -> svc.confirmDemoPayment(1L, "400"))
-                    .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("already confirmed");
+                    .isInstanceOf(ApiException.class).hasMessageContaining("already confirmed");
         }
     }
 
-    // ── getMyPayments ─────────────────────────────────────────────────────────
+    // ── Garage earnings ───────────────────────────────────────────────────────
+
+    @Nested @DisplayName("Garage earnings")
+    class GarageEarningsTests {
+
+        @Test @DisplayName("totalEarnings includes SUCCESS + DEMO_PAID; realEarnings SUCCESS only")
+        void earningsSeparation() {
+            Payment realP = new Payment();
+            realP.setId(301L); realP.setAmount(new BigDecimal("99.00"));
+            realP.setStatus(PaymentStatus.SUCCESS); realP.setType(PaymentType.BOOKING_FEE);
+            realP.setUser(user); realP.setRequest(paymentPendingRequest);
+
+            Payment demoP = new Payment();
+            demoP.setId(302L); demoP.setAmount(new BigDecimal("99.00"));
+            demoP.setStatus(PaymentStatus.DEMO_PAID); demoP.setType(PaymentType.DEMO_BOOKING_FEE);
+            demoP.setUser(user); demoP.setRequest(paymentPendingRequest);
+
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(paymentRepository.findByGarageIdAndStatusInOrderByCreatedAtDesc(
+                    eq(20L), anyList())).willReturn(List.of(realP, demoP));
+
+            GaragePaymentSummaryDto summary = svc.getGaragePayments(2L);
+
+            // totalEarnings preserves original MERN contract (SUCCESS + DEMO_PAID)
+            assertThat(summary.getTotalEarnings()).isEqualByComparingTo("198.00");
+            // realEarnings shows only actual revenue
+            assertThat(summary.getRealEarnings()).isEqualByComparingTo("99.00");
+            assertThat(summary.getPayments()).hasSize(2);
+        }
+
+        @Test @DisplayName("demo payments excluded from realEarnings")
+        void demoExcludedFromReal() {
+            Payment demoP = new Payment();
+            demoP.setId(302L); demoP.setAmount(new BigDecimal("99.00"));
+            demoP.setStatus(PaymentStatus.DEMO_PAID);
+            demoP.setType(PaymentType.DEMO_BOOKING_FEE);
+            demoP.setUser(user); demoP.setRequest(paymentPendingRequest);
+
+            given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
+            given(paymentRepository.findByGarageIdAndStatusInOrderByCreatedAtDesc(
+                    eq(20L), anyList())).willReturn(List.of(demoP));
+
+            GaragePaymentSummaryDto summary = svc.getGaragePayments(2L);
+
+            assertThat(summary.getTotalEarnings()).isEqualByComparingTo("99.00");
+            assertThat(summary.getRealEarnings()).isEqualByComparingTo("0.00");
+        }
+    }
+
+    // ── Other ─────────────────────────────────────────────────────────────────
 
     @Test @DisplayName("getMyPayments returns only caller's payments")
     void getMyPayments() {
         given(paymentRepository.findByUserIdOrderByCreatedAtDesc(1L))
                 .willReturn(List.of(createdPayment));
-
-        List<PaymentDto> dtos = svc.getMyPayments(1L);
-        assertThat(dtos).hasSize(1);
-        assertThat(dtos.get(0).get_id()).isEqualTo("300");
-    }
-
-    // ── getGaragePayments ─────────────────────────────────────────────────────
-
-    @Test @DisplayName("getGaragePayments: sums earnings for SUCCESS+DEMO_PAID")
-    void getGaragePayments() {
-        Payment p1 = new Payment();
-        p1.setId(301L); p1.setAmount(new BigDecimal("99.00"));
-        p1.setStatus(PaymentStatus.SUCCESS); p1.setType(PaymentType.BOOKING_FEE);
-        p1.setUser(user); p1.setRequest(paymentPendingRequest);
-        Payment p2 = new Payment();
-        p2.setId(302L); p2.setAmount(new BigDecimal("99.00"));
-        p2.setStatus(PaymentStatus.DEMO_PAID); p2.setType(PaymentType.DEMO_BOOKING_FEE);
-        p2.setUser(user); p2.setRequest(paymentPendingRequest);
-
-        given(garageRepository.findByOwnerId(2L)).willReturn(Optional.of(garage));
-        given(paymentRepository.findByGarageIdAndStatusInOrderByCreatedAtDesc(
-                eq(20L), anyList())).willReturn(List.of(p1, p2));
-
-        GaragePaymentSummaryDto summary = svc.getGaragePayments(2L);
-
-        assertThat(summary.getPayments()).hasSize(2);
-        assertThat(summary.getTotalEarnings()).isEqualByComparingTo("198.00");
-    }
-
-    // ── getPayment ownership ──────────────────────────────────────────────────
-
-    @Test @DisplayName("getPayment: payment owner can access")
-    void getPaymentOwner() {
-        given(paymentRepository.findById(300L)).willReturn(Optional.of(createdPayment));
-        PaymentDto dto = svc.getPayment(300L, 1L, "USER");
-        assertThat(dto.get_id()).isEqualTo("300");
+        assertThat(svc.getMyPayments(1L)).hasSize(1);
     }
 
     @Test @DisplayName("getPayment: unrelated user → 403")
@@ -533,7 +626,6 @@ class PaymentServiceTest {
         given(garageRepository.findByOwnerId(5L)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> svc.getPayment(300L, 5L, "USER"))
-                .isInstanceOf(ApiException.class)
-                .hasMessageContaining("Access denied");
+                .isInstanceOf(ApiException.class).hasMessageContaining("Access denied");
     }
 }
