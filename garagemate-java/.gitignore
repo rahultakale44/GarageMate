@@ -36,3 +36,6 @@ build.log
 
 # Build log artifacts
 *.txt
+
+# Local database profile (no secrets, but intentionally kept local)
+application-local.yml

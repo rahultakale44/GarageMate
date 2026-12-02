@@ -1,8 +1,10 @@
 package com.garagemate.api.domain.quotation;
 
+/**
+ * QuotationStatus — mirrors the original TypeScript enum exactly.
+ * Lifecycle: DRAFT → SENT → APPROVED | REJECTED
+ * Terminal: EXPIRED (never transitions further)
+ */
 public enum QuotationStatus {
-    PENDING,
-    ACCEPTED,
-    REJECTED,
-    EXPIRED
+    DRAFT, SENT, APPROVED, REJECTED, EXPIRED
 }

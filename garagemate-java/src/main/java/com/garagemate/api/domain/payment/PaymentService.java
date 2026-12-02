@@ -6,6 +6,9 @@ import com.garagemate.api.domain.garage.GarageRepository;
 import com.garagemate.api.domain.notification.NotificationService;
 import com.garagemate.api.domain.notification.NotificationType;
 import com.garagemate.api.domain.payment.dto.*;
+import com.garagemate.api.domain.quotation.Quotation;
+import com.garagemate.api.domain.quotation.QuotationRepository;
+import com.garagemate.api.domain.quotation.QuotationStatus;
 import com.garagemate.api.domain.request.AssistanceRequest;
 import com.garagemate.api.domain.request.AssistanceRequestRepository;
 import com.garagemate.api.domain.request.RequestStatus;
@@ -60,6 +63,7 @@ public class PaymentService {
     private final UserRepository              userRepository;
     private final RazorpayService             razorpayService;
     private final NotificationService         notificationService;
+    private final QuotationRepository         quotationRepository;
 
     @Value("${app.demo-mode:false}")
     private boolean demoMode;
@@ -248,8 +252,12 @@ public class PaymentService {
         payment.setStatus(PaymentStatus.SUCCESS);
         paymentRepository.save(payment);
 
-        // Step 8: Fulfil booking (idempotent — also called from webhook)
-        fulfillBookingPayment(payment, userId);
+        // Step 8: Fulfil based on payment type
+        if (payment.getType() == PaymentType.FINAL_SERVICE_PAYMENT) {
+            fulfillFinalPayment(payment, userId);
+        } else {
+            fulfillBookingPayment(payment, userId);
+        }
 
         log.info("Payment verified paymentId={} requestId={}",
                 payment.getId(), payment.getRequest().getId());
@@ -331,10 +339,14 @@ public class PaymentService {
             payment.setStatus(PaymentStatus.SUCCESS);
             paymentRepository.save(payment);
 
-            // ── FIXED: webhook now also fulfils the booking ───────────────────
-            // If frontend verify ran first: fulfillBookingPayment is idempotent, skips.
+            // ── FIXED: webhook now also fulfils the payment ───────────────────
+            // If frontend verify ran first: fulfil methods are idempotent, skip.
             // If webhook runs first: request transition happens here.
-            fulfillBookingPayment(payment, null);
+            if (payment.getType() == PaymentType.FINAL_SERVICE_PAYMENT) {
+                fulfillFinalPayment(payment, null);
+            } else {
+                fulfillBookingPayment(payment, null);
+            }
 
             log.info("Webhook payment.captured: payment {} → SUCCESS + fulfilment triggered",
                     payment.getId());
@@ -522,14 +534,153 @@ public class PaymentService {
         return PaymentDto.from(payment);
     }
 
-    // ── POST /api/payments/create-final-order (PENDING QUOTATION MODULE) ─────
+    // ── POST /api/payments/create-final-order ────────────────────────────────
 
+    /**
+     * Creates (or reuses) a Razorpay order for the final service payment.
+     *
+     * Pre-conditions:
+     *   - Request must belong to userId
+     *   - Request must be in QUOTATION_APPROVED or FINAL_PAYMENT_PENDING status
+     *   - An APPROVED quotation must exist for the request
+     *   - No duplicate active FINAL_SERVICE_PAYMENT may already exist
+     *
+     * Amount: taken from approved quotation's totalAmount (server truth, never frontend).
+     */
+    @Transactional
     public CreateOrderResponse createFinalOrder(Long userId, String requestIdStr) {
-        throw ApiException.internal(
-                "Final service payment is not yet available — Quotation module required");
+        Long requestId = parseLongId(requestIdStr, "requestId");
+
+        AssistanceRequest request = requestRepository.findByIdAndUserId(requestId, userId)
+                .orElseThrow(() -> ApiException.notFound("Request not found"));
+
+        if (request.getStatus() != RequestStatus.QUOTATION_APPROVED
+                && request.getStatus() != RequestStatus.FINAL_PAYMENT_PENDING) {
+            throw ApiException.badRequest(
+                    "Request must have an approved quotation before final payment");
+        }
+
+        // Check for already-active final payment
+        Optional<Payment> existingOpt = paymentRepository
+                .findActiveByRequestIdAndType(requestId, PaymentType.FINAL_SERVICE_PAYMENT);
+
+        if (existingOpt.isPresent()) {
+            Payment existing = existingOpt.get();
+            if (existing.getStatus() == PaymentStatus.SUCCESS) {
+                throw ApiException.badRequest("Final payment already completed for this request");
+            }
+            // CREATED/PENDING — reuse the existing Razorpay order
+            log.info("Reusing existing final payment {} orderId={} for request {}",
+                    existing.getId(), existing.getRazorpayOrderId(), requestId);
+            return CreateOrderResponse.builder()
+                    .orderId(existing.getRazorpayOrderId())
+                    .amount(existing.getAmount()
+                            .multiply(BigDecimal.valueOf(100)).longValue())
+                    .currency("INR")
+                    .paymentId(existing.getId().toString())
+                    .build();
+        }
+
+        // Find the approved quotation — the totalAmount is server truth
+        Quotation quotation = quotationRepository
+                .findFirstByRequestIdAndStatusOrderByCreatedAtDesc(
+                        requestId, QuotationStatus.APPROVED)
+                .orElseThrow(() -> ApiException.badRequest(
+                        "No approved quotation found for this request"));
+
+        BigDecimal finalAmount = quotation.getTotalAmount();
+        int amountInPaise = finalAmount.multiply(BigDecimal.valueOf(100)).intValueExact();
+
+        Order rzpOrder = razorpayService.createOrder(amountInPaise,
+                "final_" + requestId + "_" + System.currentTimeMillis());
+
+        String razorpayOrderId = rzpOrder.get("id");
+
+        User user = userRepository.findById(userId).orElseThrow();
+
+        Payment payment = Payment.builder()
+                .user(user)
+                .request(request)
+                .garage(request.getGarage())
+                .type(PaymentType.FINAL_SERVICE_PAYMENT)
+                .amount(finalAmount)
+                .razorpayOrderId(razorpayOrderId)
+                .status(PaymentStatus.CREATED)
+                .metadata("{\"quotationId\":" + quotation.getId() + "}")
+                .build();
+
+        // Advance request to FINAL_PAYMENT_PENDING if not already there
+        if (request.getStatus() == RequestStatus.QUOTATION_APPROVED) {
+            request.addStatusHistory(RequestStatus.FINAL_PAYMENT_PENDING, userId,
+                    "Final payment initiated");
+            requestRepository.save(request);
+        }
+
+        Payment saved = paymentRepository.save(payment);
+        log.info("Final order created paymentId={} orderId={} requestId={} amount={}",
+                saved.getId(), razorpayOrderId, requestId, finalAmount);
+
+        return CreateOrderResponse.builder()
+                .orderId(razorpayOrderId)
+                .amount(((Number) rzpOrder.get("amount")).longValue())
+                .currency(rzpOrder.get("currency"))
+                .paymentId(saved.getId().toString())
+                .build();
     }
 
     // ── Shared idempotent fulfilment ──────────────────────────────────────────
+
+    /**
+     * Fulfils a FINAL_SERVICE_PAYMENT.
+     * Idempotent: if request is already PAID or beyond, skips.
+     * Transitions: FINAL_PAYMENT_PENDING → PAID.
+     *
+     * @param updatedById may be null when called from webhook
+     */
+    private void fulfillFinalPayment(Payment payment, Long updatedById) {
+        AssistanceRequest request = requestRepository
+                .findById(payment.getRequest().getId())
+                .orElse(null);
+
+        if (request == null) {
+            log.error("fulfillFinalPayment: request not found for payment {}", payment.getId());
+            return;
+        }
+
+        // Idempotent guard
+        if (request.getStatus() == RequestStatus.PAID
+                || request.getStatus() == RequestStatus.CLOSED) {
+            log.debug("fulfillFinalPayment: request {} already in status {} — skipping",
+                    request.getId(), request.getStatus());
+            return;
+        }
+
+        request.addStatusHistory(RequestStatus.PAID, updatedById,
+                "Final service payment received");
+        requestRepository.save(request);
+
+        // Notify both user and garage owner
+        notificationService.createNotification(
+                payment.getUser().getId(), UserRole.USER,
+                NotificationType.PAYMENT_SUCCESSFUL,
+                "Payment Successful",
+                "Your final payment of ₹" + payment.getAmount() + " was received",
+                "/user/requests/" + request.getId());
+
+        Long garageOwnerId = request.getGarage() != null
+                && request.getGarage().getOwner() != null
+                ? request.getGarage().getOwner().getId() : null;
+        if (garageOwnerId != null) {
+            notificationService.createNotification(
+                    garageOwnerId, UserRole.GARAGE_OWNER,
+                    NotificationType.PAYMENT_SUCCESSFUL,
+                    "Payment Received",
+                    "Customer has completed the final payment of ₹" + payment.getAmount(),
+                    "/garage/requests/" + request.getId());
+        }
+
+        log.info("fulfillFinalPayment: request {} → PAID", request.getId());
+    }
 
     /**
      * Called from BOTH verifyPayment AND handleWebhookCaptured.

@@ -5,6 +5,9 @@ import lombok.*;
 
 import java.math.BigDecimal;
 
+/**
+ * QuotationPart — mirrors original: { name, quantity, price }
+ */
 @Entity
 @Table(name = "quotation_parts")
 @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
@@ -18,12 +21,12 @@ public class QuotationPart {
     @JoinColumn(name = "quotation_id", nullable = false)
     private Quotation quotation;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 200)
     private String name;
 
     @Column(nullable = false)
     private Integer quantity;
 
-    @Column(name = "unit_price", nullable = false, precision = 10, scale = 2)
-    private BigDecimal unitPrice;
+    @Column(nullable = false, precision = 10, scale = 2)
+    private BigDecimal price;
 }
