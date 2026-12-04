@@ -12,6 +12,7 @@ import com.garagemate.api.domain.quotation.QuotationStatus;
 import com.garagemate.api.domain.request.AssistanceRequest;
 import com.garagemate.api.domain.request.AssistanceRequestRepository;
 import com.garagemate.api.domain.request.RequestStatus;
+import com.garagemate.api.domain.subscription.SubscriptionService;
 import com.garagemate.api.domain.user.User;
 import com.garagemate.api.domain.user.UserRepository;
 import com.garagemate.api.domain.user.UserRole;
@@ -21,6 +22,7 @@ import com.razorpay.Order;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -64,6 +66,10 @@ public class PaymentService {
     private final RazorpayService             razorpayService;
     private final NotificationService         notificationService;
     private final QuotationRepository         quotationRepository;
+
+    /** Lazy to break circular dependency: PaymentService ↔ SubscriptionService */
+    @Lazy
+    private final SubscriptionService subscriptionService;
 
     @Value("${app.demo-mode:false}")
     private boolean demoMode;
@@ -255,6 +261,11 @@ public class PaymentService {
         // Step 8: Fulfil based on payment type
         if (payment.getType() == PaymentType.FINAL_SERVICE_PAYMENT) {
             fulfillFinalPayment(payment, userId);
+        } else if (payment.getType() == PaymentType.SUBSCRIPTION_PAYMENT) {
+            // Subscription activation is handled by SubscriptionService.verifySubscriptionPayment.
+            // The Payment record is already marked SUCCESS above; no extra fulfilment needed here.
+            log.info("verifyPayment: SUBSCRIPTION_PAYMENT {} marked SUCCESS — activation handled by SubscriptionService",
+                    payment.getId());
         } else {
             fulfillBookingPayment(payment, userId);
         }
@@ -301,10 +312,13 @@ public class PaymentService {
 
         String razorpayPaymentId = paymentEntity.optString("id");
         String razorpayOrderId   = paymentEntity.optString("order_id");
+        int    eventAmountPaise  = paymentEntity.optInt("amount", -1);
+        String eventCurrency     = paymentEntity.optString("currency");
 
         switch (event) {
             case "payment.captured" ->
-                    handleWebhookCaptured(razorpayPaymentId, razorpayOrderId);
+                    handleWebhookCaptured(razorpayPaymentId, razorpayOrderId,
+                            eventAmountPaise, eventCurrency);
             case "payment.failed"   ->
                     handleWebhookFailed(razorpayOrderId,
                             paymentEntity.optString("error_description"));
@@ -313,7 +327,8 @@ public class PaymentService {
     }
 
     @Transactional
-    protected void handleWebhookCaptured(String razorpayPaymentId, String razorpayOrderId) {
+    protected void handleWebhookCaptured(String razorpayPaymentId, String razorpayOrderId,
+                                         int eventAmountPaise, String eventCurrency) {
         Payment payment = paymentRepository.findByRazorpayPaymentId(razorpayPaymentId)
                 .or(() -> paymentRepository.findByRazorpayOrderId(razorpayOrderId))
                 .orElse(null);
@@ -324,7 +339,96 @@ public class PaymentService {
             return;
         }
 
-        // Idempotent: skip if already SUCCESS (verifyPayment may have got there first)
+        // ── Identity consistency: both event identifiers must agree with the stored record ──
+        //
+        // Check 1 — orderId agreement: whichever path matched, the stored orderId must
+        // equal the event orderId.  Guards against a paymentId-hit that belongs to a
+        // different order than the one in the event.
+        if (payment.getRazorpayOrderId() != null
+                && razorpayOrderId != null && !razorpayOrderId.isBlank()
+                && !payment.getRazorpayOrderId().equals(razorpayOrderId)) {
+            log.warn("Webhook payment.captured: orderId mismatch — stored={} event={} " +
+                     "for paymentId={} — ignoring",
+                    payment.getRazorpayOrderId(), razorpayOrderId, razorpayPaymentId);
+            return;
+        }
+
+        // Check 2 — paymentId agreement: if the stored record already has a paymentId
+        // (set by a prior capture or verifyPayment call), it must equal the event paymentId.
+        // This catches the case where the orderId-fallback returned a Payment that has
+        // already been associated with a *different* Razorpay payment.
+        String storedPaymentId = payment.getRazorpayPaymentId();
+        if (storedPaymentId != null && !storedPaymentId.isBlank()
+                && razorpayPaymentId != null && !razorpayPaymentId.isBlank()
+                && !storedPaymentId.equals(razorpayPaymentId)) {
+            log.warn("Webhook payment.captured: paymentId mismatch — stored={} event={} " +
+                     "for orderId={} — ignoring",
+                    storedPaymentId, razorpayPaymentId, razorpayOrderId);
+            return;
+        }
+
+        // ── Amount / currency consistency ──────────────────────────────────────────────
+        //
+        // For SUBSCRIPTION_PAYMENT: amount and currency are required to be present and
+        // valid — missing or invalid values must not silently pass for subscriptions.
+        // For other payment types (BOOKING_FEE, FINAL_SERVICE_PAYMENT) the original
+        // lenient behaviour is preserved (non-positive amount → skip check).
+        boolean isSubscription = payment.getType() == PaymentType.SUBSCRIPTION_PAYMENT;
+
+        if (payment.getAmount() != null) {
+            // Convert stored INR amount to paise using exact integer arithmetic.
+            // payment.amount has scale=2 (e.g. 199.00); multiply by 100 to get paise.
+            // Use BigDecimal.valueOf(100) and compareTo to avoid floating-point.
+            java.math.BigDecimal storedPaiseBd =
+                    payment.getAmount().multiply(java.math.BigDecimal.valueOf(100));
+
+            if (isSubscription) {
+                // Strict: amount must be present (> 0) and must match exactly
+                if (eventAmountPaise <= 0) {
+                    log.warn("Webhook payment.captured: missing or invalid amount={} " +
+                             "for SUBSCRIPTION_PAYMENT paymentId={} — ignoring",
+                            eventAmountPaise, razorpayPaymentId);
+                    return;
+                }
+                java.math.BigDecimal eventPaiseBd =
+                        java.math.BigDecimal.valueOf(eventAmountPaise);
+                if (storedPaiseBd.compareTo(eventPaiseBd) != 0) {
+                    log.warn("Webhook payment.captured: amount mismatch " +
+                             "(storedPaise={} eventPaise={}) for paymentId={} — ignoring",
+                            storedPaiseBd, eventAmountPaise, razorpayPaymentId);
+                    return;
+                }
+            } else if (eventAmountPaise > 0) {
+                // Lenient: only check when value is supplied and positive
+                java.math.BigDecimal eventPaiseBd =
+                        java.math.BigDecimal.valueOf(eventAmountPaise);
+                if (storedPaiseBd.compareTo(eventPaiseBd) != 0) {
+                    log.warn("Webhook payment.captured: amount mismatch " +
+                             "(storedPaise={} eventPaise={}) for paymentId={} — ignoring",
+                            storedPaiseBd, eventAmountPaise, razorpayPaymentId);
+                    return;
+                }
+            }
+        }
+
+        // Currency: GarageMate only processes INR.
+        // For SUBSCRIPTION_PAYMENT: currency must be present and equal to INR.
+        // For other types: only checked when currency is present in the event.
+        boolean currencyPresent = eventCurrency != null && !eventCurrency.isBlank();
+        if (isSubscription) {
+            if (!currencyPresent || !"INR".equals(eventCurrency)) {
+                log.warn("Webhook payment.captured: missing or non-INR currency='{}' " +
+                         "for SUBSCRIPTION_PAYMENT paymentId={} — ignoring",
+                        eventCurrency, razorpayPaymentId);
+                return;
+            }
+        } else if (currencyPresent && !"INR".equals(eventCurrency)) {
+            log.warn("Webhook payment.captured: unexpected currency={} for paymentId={} — ignoring",
+                    eventCurrency, razorpayPaymentId);
+            return;
+        }
+
+        // ── Idempotent: skip if already SUCCESS ────────────────────────────────────────
         if (payment.getStatus() == PaymentStatus.SUCCESS) {
             log.debug("Webhook payment.captured: payment {} already SUCCESS — skipping",
                     payment.getId());
@@ -339,11 +443,10 @@ public class PaymentService {
             payment.setStatus(PaymentStatus.SUCCESS);
             paymentRepository.save(payment);
 
-            // ── FIXED: webhook now also fulfils the payment ───────────────────
-            // If frontend verify ran first: fulfil methods are idempotent, skip.
-            // If webhook runs first: request transition happens here.
             if (payment.getType() == PaymentType.FINAL_SERVICE_PAYMENT) {
                 fulfillFinalPayment(payment, null);
+            } else if (payment.getType() == PaymentType.SUBSCRIPTION_PAYMENT) {
+                subscriptionService.activateByOrderId(razorpayOrderId);
             } else {
                 fulfillBookingPayment(payment, null);
             }

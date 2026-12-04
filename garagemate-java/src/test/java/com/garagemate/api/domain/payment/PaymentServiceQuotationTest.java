@@ -396,7 +396,8 @@ class PaymentServiceQuotationTest {
                     .willReturn(Optional.of(finalPendingRequest));
             given(requestRepository.save(any())).willReturn(finalPendingRequest);
 
-            svc.handleWebhookCaptured("pay_final_abc", "order_final_xyz");
+            svc.handleWebhookCaptured("pay_final_abc", "order_final_xyz",
+                    209900, "INR");  // 2099.00 × 100 paise, INR
 
             verify(requestRepository).save(argThat(r ->
                     r.getStatus() == RequestStatus.PAID));
