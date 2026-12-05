@@ -43,6 +43,7 @@ public class AuthService {
     private final JwtTokenProvider jwtTokenProvider;
     private final PasswordEncoder passwordEncoder;  // BCrypt strength=10 (configured in SecurityConfig)
     private final GarageService garageService;
+    private final com.garagemate.api.integration.email.EmailService emailService;
 
     // ─── Register ─────────────────────────────────────────────────────────────
 
@@ -63,6 +64,10 @@ public class AuthService {
 
         userRepository.save(user);
         log.info("New USER registered: {}", user.getEmail());
+
+        // Welcome email — async, fire-and-forget (mirrors MERN .catch(console.error))
+        emailService.sendWelcomeEmail(user.getEmail(), user.getName());
+
         return issueTokenPair(user);
     }
 
@@ -87,6 +92,10 @@ public class AuthService {
         garageService.createGarageForOwner(user, req);
 
         log.info("New GARAGE_OWNER registered: {}", user.getEmail());
+
+        // Welcome email — async, fire-and-forget
+        emailService.sendWelcomeEmail(user.getEmail(), user.getName());
+
         return issueTokenPair(user);
     }
 

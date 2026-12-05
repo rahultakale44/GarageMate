@@ -55,6 +55,7 @@ class AdminServiceTest {
     @Mock private ReviewRepository            reviewRepository;
     @Mock private ReviewService               reviewService;
     @Mock private NotificationService         notificationService;
+    @Mock private com.garagemate.api.integration.email.EmailService emailService;
 
     @InjectMocks private AdminService svc;
 
@@ -249,9 +250,10 @@ class AdminServiceTest {
     @Nested @DisplayName("Garage verification")
     class GarageVerification {
 
-        @Test @DisplayName("approveGarage delegates to verificationService and notifies owner")
+        @Test @DisplayName("approveGarage delegates to verificationService, notifies owner, sends email")
         void approveDelegatesAndNotifies() {
             garage.setVerificationStatus(VerificationStatus.APPROVED);
+            garageOwner.setEmail("owner@test.com");
             given(verificationService.approve(20L, "99")).willReturn(garage);
 
             svc.approveGarage(20L, 99L);
@@ -260,10 +262,14 @@ class AdminServiceTest {
             verify(notificationService).createNotification(
                     eq(2L), eq(UserRole.GARAGE_OWNER), eq("VERIFICATION_APPROVED"),
                     any(), any(), any());
+            // Verification approved email sent to garage owner
+            verify(emailService).sendGarageVerificationUpdate(
+                    eq("owner@test.com"), eq("Quick Fix"), eq("APPROVED"), isNull());
         }
 
-        @Test @DisplayName("rejectGarage delegates and notifies")
+        @Test @DisplayName("rejectGarage delegates, notifies, and sends rejected email with reason")
         void rejectDelegatesAndNotifies() {
+            garageOwner.setEmail("owner@test.com");
             given(verificationService.reject(20L, "Missing documents", "99"))
                     .willReturn(garage);
 
@@ -273,6 +279,10 @@ class AdminServiceTest {
             verify(notificationService).createNotification(
                     eq(2L), eq(UserRole.GARAGE_OWNER), eq("VERIFICATION_REJECTED"),
                     any(), any(), any());
+            // Verification rejected email includes reason
+            verify(emailService).sendGarageVerificationUpdate(
+                    eq("owner@test.com"), eq("Quick Fix"), eq("REJECTED"),
+                    eq("Missing documents"));
         }
 
         @Test @DisplayName("suspendGarage delegates to verificationService")

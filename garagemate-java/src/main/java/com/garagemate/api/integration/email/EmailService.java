@@ -8,7 +8,6 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
-import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 
 /**
@@ -56,6 +55,30 @@ public class EmailService {
                 </body>
                 </html>
                 """.formatted(resetLink, resetLink);
+
+        sendHtml(toEmail, subject, body);
+    }
+
+    /**
+     * Sends a welcome email to newly registered users.
+     * Mirrors Node.js sendWelcomeEmail.
+     */
+    @Async
+    public void sendWelcomeEmail(String toEmail, String name) {
+        String subject = "Welcome to GarageMate!";
+        String body = """
+                <html>
+                <body style="font-family: Arial, sans-serif; color: #333;">
+                  <h2>Welcome to GarageMate!</h2>
+                  <p>Hi %s,</p>
+                  <p>Thank you for joining GarageMate — Your trusted roadside assistance platform.</p>
+                  <p>You can now discover nearby verified garages and request emergency assistance anytime.</p>
+                  <p>Safe travels!</p>
+                  <hr>
+                  <small>GarageMate — Roadside Assistance Platform</small>
+                </body>
+                </html>
+                """.formatted(name);
 
         sendHtml(toEmail, subject, body);
     }
@@ -123,15 +146,18 @@ public class EmailService {
     private void sendHtml(String to, String subject, String htmlBody) {
         try {
             MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            MimeMessageHelper helper = new MimeMessageHelper(message, "UTF-8");
             helper.setFrom(fromAddress);
             helper.setTo(to);
             helper.setSubject(subject);
             helper.setText(htmlBody, true);
             mailSender.send(message);
             log.info("Email sent to {} — subject: {}", to, subject);
-        } catch (MessagingException e) {
-            log.error("Failed to send email to {}: {}", to, e.getMessage());
+        } catch (Exception e) {
+            // Broad catch: MessagingException (build) AND MailException (send)
+            // must never propagate — email failure must not fail the core
+            // transaction (mirrors MERN .catch(console.error) semantics).
+            log.error("Failed to send email (subject: {}): {}", subject, e.getMessage());
         }
     }
 }

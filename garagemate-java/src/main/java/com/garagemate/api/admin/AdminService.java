@@ -57,6 +57,7 @@ public class AdminService {
     private final ReviewRepository            reviewRepository;
     private final ReviewService               reviewService;
     private final NotificationService         notificationService;
+    private final com.garagemate.api.integration.email.EmailService emailService;
 
     // ── Dashboard ─────────────────────────────────────────────────────────────
 
@@ -162,6 +163,11 @@ public class AdminService {
                 "Garage Verified",
                 "Your garage has been verified and approved",
                 "/garage/dashboard");
+
+        // Verification approved email — async, mirrors MERN sendVerificationApprovedEmail
+        emailService.sendGarageVerificationUpdate(
+                garage.getOwner().getEmail(), garage.getName(), "APPROVED", null);
+
         return GarageDto.from(garage);
     }
 
@@ -174,6 +180,10 @@ public class AdminService {
                 "Garage Verification Rejected",
                 "Your garage verification was not approved",
                 "/garage/verification");
+
+        // Verification rejected email — async, mirrors MERN sendVerificationRejectedEmail
+        emailService.sendGarageVerificationUpdate(
+                garage.getOwner().getEmail(), garage.getName(), "REJECTED", reason);
     }
 
     @Transactional
