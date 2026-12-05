@@ -165,6 +165,15 @@ public class ReviewService {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /**
+     * Public entry point for external callers (e.g. AdminService after hide/unhide).
+     * Delegates to the private recalculation method.
+     */
+    @Transactional
+    public void recalculateGarageRatingPublic(Garage garage) {
+        recalculateGarageRating(garage);
+    }
+
+    /**
      * Recalculates and persists garage.rating (avg of non-hidden reviews, 1 dp)
      * and garage.reviewCount. Mirrors original Node.js logic exactly.
      */
