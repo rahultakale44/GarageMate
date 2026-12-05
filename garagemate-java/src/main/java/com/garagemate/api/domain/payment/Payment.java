@@ -31,7 +31,7 @@ public class Payment {
     private User user;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "request_id", nullable = false)
+    @JoinColumn(name = "request_id", nullable = true)
     private AssistanceRequest request;
 
     @ManyToOne(fetch = FetchType.LAZY)

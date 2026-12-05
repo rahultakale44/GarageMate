@@ -271,7 +271,8 @@ public class PaymentService {
         }
 
         log.info("Payment verified paymentId={} requestId={}",
-                payment.getId(), payment.getRequest().getId());
+                payment.getId(),
+                payment.getRequest() != null ? payment.getRequest().getId() : "n/a");
         return PaymentDto.from(payment);
     }
 
@@ -741,6 +742,10 @@ public class PaymentService {
      * @param updatedById may be null when called from webhook
      */
     private void fulfillFinalPayment(Payment payment, Long updatedById) {
+        if (payment.getRequest() == null) {
+            log.error("fulfillFinalPayment: payment {} has no request — skipping", payment.getId());
+            return;
+        }
         AssistanceRequest request = requestRepository
                 .findById(payment.getRequest().getId())
                 .orElse(null);
@@ -794,6 +799,10 @@ public class PaymentService {
      * @param updatedById may be null when called from webhook (no authenticated user)
      */
     private void fulfillBookingPayment(Payment payment, Long updatedById) {
+        if (payment.getRequest() == null) {
+            log.error("fulfillBookingPayment: payment {} has no request — skipping", payment.getId());
+            return;
+        }
         AssistanceRequest request = requestRepository
                 .findById(payment.getRequest().getId())
                 .orElse(null);
