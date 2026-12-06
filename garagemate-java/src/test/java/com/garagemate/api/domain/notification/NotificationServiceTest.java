@@ -32,6 +32,7 @@ class NotificationServiceTest {
 
     @Mock private NotificationRepository notificationRepository;
     @Mock private UserRepository         userRepository;
+    @Mock private com.garagemate.api.websocket.RealTimeEventService realTimeEventService;
 
     @InjectMocks private NotificationService svc;
 

@@ -14,6 +14,7 @@ import com.garagemate.api.domain.user.User;
 import com.garagemate.api.domain.user.UserRepository;
 import com.garagemate.api.domain.user.UserRole;
 import com.garagemate.api.domain.vehicle.Vehicle;
+import com.garagemate.api.websocket.RealTimeEventService;
 import com.garagemate.api.domain.vehicle.VehicleRepository;
 import com.garagemate.api.exception.ApiException;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +51,7 @@ public class RequestService {
     private final MechanicRepository          mechanicRepository;
     private final UserRepository              userRepository;
     private final NotificationService         notificationService;
+    private final RealTimeEventService        realTimeEventService;
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -468,6 +470,18 @@ public class RequestService {
                     "/user/requests/" + requestId);
         }
 
+        // Real-time: request:status-changed to the user and the request room
+        // Mirrors MERN: emitToUser(userId, 'request:status-changed', ...) and
+        //               emitToRequest(requestId, 'request:status-changed', ...)
+        java.util.Map<String, Object> statusEvent = java.util.Map.of(
+                "requestId", requestId,
+                "status", nextStatus.name()
+        );
+        realTimeEventService.emitToUser(request.getUser().getId(),
+                "request:status-changed", statusEvent);
+        realTimeEventService.emitToRequest(requestId,
+                "request:status-changed", statusEvent);
+
         return RequestDto.from(saved);
     }
 
@@ -511,6 +525,15 @@ public class RequestService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("estimatedArrivalMinutes", req.estimatedArrivalMinutes());
         result.put("etaSetAt", request.getEtaSetAt());
+
+        // Real-time: request:eta-updated to the user
+        // Mirrors MERN: emitToUser(userId, 'request:eta-updated', ...)
+        realTimeEventService.emitToUser(request.getUser().getId(),
+                "request:eta-updated", java.util.Map.of(
+                        "requestId", requestId,
+                        "estimatedArrivalMinutes", req.estimatedArrivalMinutes()
+                ));
+
         return result;
     }
 

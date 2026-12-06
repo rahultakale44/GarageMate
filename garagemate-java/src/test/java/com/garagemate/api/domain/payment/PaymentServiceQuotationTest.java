@@ -50,6 +50,7 @@ class PaymentServiceQuotationTest {
     @Mock private UserRepository              userRepository;
     @Mock private RazorpayService             razorpayService;
     @Mock private NotificationService         notificationService;
+    @Mock private com.garagemate.api.websocket.RealTimeEventService realTimeEventService;
     @Mock private QuotationRepository         quotationRepository;
 
     @InjectMocks private PaymentService svc;

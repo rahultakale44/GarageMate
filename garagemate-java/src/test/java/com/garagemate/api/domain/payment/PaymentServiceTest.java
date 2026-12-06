@@ -44,6 +44,7 @@ class PaymentServiceTest {
     @Mock private UserRepository              userRepository;
     @Mock private RazorpayService             razorpayService;
     @Mock private NotificationService         notificationService;
+    @Mock private com.garagemate.api.websocket.RealTimeEventService realTimeEventService;
 
     @InjectMocks private PaymentService svc;
 
@@ -347,7 +348,7 @@ class PaymentServiceTest {
             verify(razorpayService, never()).verifySignature(any(), any(), any());
         }
 
-        @Test @DisplayName("broadcast request → BROADCASTED")
+        @Test @DisplayName("broadcast request → BROADCASTED, and payment:success still emitted to user")
         void broadcastTransition() {
             createdPayment.setRequest(broadcastRequest);
             createdPayment.setGarage(null);
@@ -364,6 +365,10 @@ class PaymentServiceTest {
                     "order_test123", "pay_xyz", "sig", "300"));
 
             assertThat(broadcastRequest.getStatus()).isEqualTo(RequestStatus.BROADCASTED);
+
+            // payment:success must still reach the user even when no garage is assigned
+            verify(realTimeEventService).emitToUser(
+                    eq(1L), eq("payment:success"), any());
         }
     }
 

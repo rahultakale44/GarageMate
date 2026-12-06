@@ -59,6 +59,7 @@ class PaymentServiceSubscriptionWebhookTest {
     @Mock private NotificationService         notificationService;
     @Mock private QuotationRepository         quotationRepository;
     @Mock private SubscriptionService         subscriptionService;
+    @Mock private com.garagemate.api.websocket.RealTimeEventService realTimeEventService;
 
     @InjectMocks private PaymentService svc;
 

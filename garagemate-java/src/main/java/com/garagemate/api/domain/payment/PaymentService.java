@@ -71,6 +71,9 @@ public class PaymentService {
     @Lazy
     private final SubscriptionService subscriptionService;
 
+    @org.springframework.context.annotation.Lazy
+    private final com.garagemate.api.websocket.RealTimeEventService realTimeEventService;
+
     @Value("${app.demo-mode:false}")
     private boolean demoMode;
 
@@ -835,6 +838,9 @@ public class PaymentService {
                         "New Request Received",
                         "You have received a new assistance request",
                         "/garage/requests/" + request.getId());
+                // Real-time: request:new to garage owner — mirrors MERN emitToUser
+                realTimeEventService.emitToUser(garageOwnerId, "request:new",
+                        java.util.Map.of("requestId", request.getId()));
             }
         } else {
             request.addStatusHistory(RequestStatus.BROADCASTED, updatedById,
@@ -842,6 +848,13 @@ public class PaymentService {
             requestRepository.save(request);
             log.info("Request {} BROADCASTED — garage poll will surface it via geo-feed",
                     request.getId());
+        }
+
+        // Real-time: payment:success to the user — always, regardless of broadcast/direct
+        // Mirrors MERN paymentController.ts: emitToUser(userId, 'payment:success', ...)
+        if (payment.getUser() != null) {
+            realTimeEventService.emitToUser(payment.getUser().getId(),
+                    "payment:success", java.util.Map.of("requestId", request.getId()));
         }
     }
 

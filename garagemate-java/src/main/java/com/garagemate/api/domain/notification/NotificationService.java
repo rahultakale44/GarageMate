@@ -6,6 +6,7 @@ import com.garagemate.api.domain.user.User;
 import com.garagemate.api.domain.user.UserRepository;
 import com.garagemate.api.domain.user.UserRole;
 import com.garagemate.api.exception.ApiException;
+import com.garagemate.api.websocket.RealTimeEventService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -38,6 +39,7 @@ public class NotificationService {
 
     private final NotificationRepository notificationRepository;
     private final UserRepository         userRepository;
+    private final RealTimeEventService   realTimeEventService;
 
     // ── createNotification (shared helper) ───────────────────────────────────
 
@@ -77,6 +79,16 @@ public class NotificationService {
 
         try {
             notificationRepository.save(notification);
+
+            // Real-time push over WebSocket — best-effort (fires on the
+            // recipient's private /user/queue/events stream).
+            realTimeEventService.emitToUser(recipientId, "notification", Map.of(
+                    "type", type,
+                    "title", title,
+                    "message", message,
+                    "redirectUrl", redirectUrl != null ? redirectUrl : ""
+            ));
+
             log.debug("Notification created type={} recipientId={}", type, recipientId);
         } catch (Exception e) {
             // Swallow — mirrors original try/catch in createNotification
