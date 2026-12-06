@@ -1,57 +1,61 @@
-# Dependencies
+# ── Node / npm ───────────────────────────────────────────────────────────────
 node_modules/
 .pnp
 .pnp.js
-
-# Testing
-coverage/
-*.log
-
-# Production
-build/
-dist/
-
-# Environment
-.env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Logs
-logs/
-*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
 pnpm-debug.log*
 
-# Temporary
-tmp/
-temp/
+# ── Maven / Java ─────────────────────────────────────────────────────────────
+backend/target/
+!backend/.mvn/wrapper/maven-wrapper.jar
+!backend/**/src/main/**/target/
+!backend/**/src/test/**/target/
+backend/*.class
+backend/*.jar
+backend/*.war
+backend/spring-pid
+backend/*.pid
+backend/build.log
+backend/build_*.txt
+backend/*.txt
+backend/*.log
+
+# ── Build output ─────────────────────────────────────────────────────────────
+build/
+frontend/dist/
+coverage/
+
+# ── Environment — never commit secrets ───────────────────────────────────────
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+backend/src/main/resources/application-local.yml
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+
+# ── OS ────────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Logs ─────────────────────────────────────────────────────────────────────
+logs/
+*.log
 *.tmp
 
-# Uploads
-uploads/
-
-# Local documentation (do not push to GitHub)
+# ── Local documentation (stays local, not pushed) ────────────────────────────
 Documentation/
 
-# Root-level markdown files — all docs stay local only
-/*.md
-
-# Test artifacts
+# ── Test artifacts ────────────────────────────────────────────────────────────
 test_reqid.txt
 test-request.json

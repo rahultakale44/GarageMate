@@ -1,417 +1,178 @@
-# GarageMate – Hyperlocal Roadside Assistance and Garage Discovery Platform
+# GarageMate
 
-##  Project Overview
+Hyperlocal roadside assistance and garage discovery platform. Vehicle owners in distress can find nearby verified garages, request emergency help, track the assigned mechanic in real time, receive a digital quotation, and pay securely — all from one web application.
 
-GarageMate is a comprehensive full-stack web application that connects stranded vehicle owners with nearby verified garages and provides real-time roadside assistance. The platform enables users to discover local garages, request emergency help, track mechanics, receive digital quotations, and complete secure online payments.
+## Technology stack
 
-##  Core Features
+| Layer | Technology |
+|---|---|
+| Frontend | React 18 + TypeScript, Vite, Tailwind CSS |
+| Backend | Java 21, Spring Boot 3.3, Maven |
+| Database | MySQL 8 |
+| Security | Spring Security, JWT (access + refresh tokens), BCrypt |
+| Real-time | WebSocket / STOMP over SockJS |
+| Payments | Razorpay (booking fee + final service payment) |
+| Image storage | Cloudinary |
+| Email | Spring Mail (SMTP) |
+| Maps | Leaflet + OpenStreetMap, Nominatim geocoding |
+| API docs | Swagger UI / OpenAPI 3 (`/swagger-ui/index.html`) |
+| Containers | Docker + Docker Compose |
 
-### For Users
--  Discover nearby verified garages based on live location
--  Interactive map view with real-time garage locations
--  Request emergency roadside assistance
--  Track assigned mechanic in real-time
--  Manage multiple vehicles
--  In-app chat with garage owners
--  Receive and approve digital quotations
--  Secure payment integration (Razorpay)
--  Rate and review garages
--  Real-time notifications
-
-### For Garage Owners
--  Receive and manage service requests
--  Assign mechanics to jobs
--  Share live mechanic location
--  Create detailed quotations
--  Track earnings and analytics
--  Manage garage profile and services
--  Real-time request alerts
--  Upload verification documents
-
-### For Administrators
--  Verify and approve garages
--  Manage users and garage owners
--  Platform analytics and insights
--  Monitor payments and transactions
--  Handle complaints and disputes
--  City-wise garage distribution
--  Growth metrics and reports
-
-##  Technology Stack
-
-### Frontend
-- **Framework:** React.js with TypeScript
-- **Build Tool:** Vite
-- **Styling:** Tailwind CSS
-- **UI Components:** Shadcn UI
-- **Routing:** React Router DOM
-- **State Management:** TanStack Query
-- **Forms:** React Hook Form + Zod validation
-- **Maps:** Mappls Maps SDK / Google Maps API
-- **Payments:** Razorpay SDK
-- **Real-time:** Socket.IO Client
-- **Authentication:** Firebase Authentication
-- **Animations:** Framer Motion
-- **Icons:** Lucide React
-- **Charts:** Recharts
-
-### Backend
-- **Runtime:** Node.js with Express.js
-- **Language:** TypeScript
-- **Database:** MongoDB Atlas with Mongoose
-- **Authentication:** JWT + Refresh Tokens + Firebase Admin SDK
-- **Real-time:** Socket.IO
-- **Payments:** Razorpay Integration
-- **File Upload:** Cloudinary + Multer
-- **Email:** Nodemailer
-- **Security:** Helmet, CORS, bcrypt, Express Rate Limit
-- **Validation:** Zod
-
-### Deployment
-- **Frontend:** Vercel
-- **Backend:** Render
-- **Database:** MongoDB Atlas
-- **Images:** Cloudinary
-- **Payments:** Razorpay (Test Mode)
-
-##  Project Structure
+## Repository structure
 
 ```
-garagemate/
-├── frontend/                 # React TypeScript frontend
-│   ├── public/
-│   ├── src/
-│   │   ├── assets/
-│   │   ├── components/       # Reusable UI components
-│   │   ├── pages/           # Route pages
-│   │   ├── layouts/         # Layout components
-│   │   ├── routes/          # Route configuration
-│   │   ├── services/        # API services
-│   │   ├── hooks/           # Custom React hooks
-│   │   ├── context/         # React context
-│   │   ├── types/           # TypeScript types
-│   │   ├── schemas/         # Zod validation schemas
-│   │   ├── utils/           # Utility functions
-│   │   ├── constants/       # Constants
-│   │   └── config/          # Configuration files
-│   └── package.json
-│
-├── backend/                  # Express TypeScript backend
-│   ├── src/
-│   │   ├── config/          # Configuration
-│   │   ├── controllers/     # Route controllers
-│   │   ├── models/          # Mongoose models
-│   │   ├── routes/          # API routes
-│   │   ├── services/        # Business logic
-│   │   ├── middlewares/     # Custom middlewares
-│   │   ├── validations/     # Zod validators
-│   │   ├── sockets/         # Socket.IO handlers
-│   │   ├── seed/            # Database seed scripts
-│   │   ├── types/           # TypeScript types
-│   │   └── utils/           # Utility functions
-│   └── package.json
-│
-├── docs/                     # Documentation
-│   ├── API_DOCUMENTATION.md
-│   ├── TESTING_GUIDE.md
-│   └── DEPLOYMENT_GUIDE.md
-│
+GarageMate/
+├── frontend/          # React + TypeScript SPA (Vite)
+├── backend/           # Spring Boot API (Java 21, Maven)
+│   ├── src/main/      # Application source
+│   ├── src/test/      # 659 unit + integration tests
+│   └── pom.xml
+├── images/            # Sample garage images for seeding
+├── docker-compose.yml # Full-stack local/production orchestration
+├── .env.example       # Environment variable reference (no secrets)
 └── README.md
 ```
 
-##  Quick Start
+## User roles
+
+| Role | Description |
+|---|---|
+| `USER` | Vehicle owner — requests assistance, pays, reviews |
+| `GARAGE_OWNER` | Garage operator — receives requests, assigns mechanics, creates quotations |
+| `ADMIN` | Platform administrator — verifies garages, manages users, handles complaints |
+
+## Core workflows
+
+1. User registers, adds a vehicle, pays the booking fee.
+2. Nearby garages receive a real-time notification and submit offers.
+3. User accepts an offer; the garage assigns a mechanic.
+4. Mechanic travels to the user (live location visible on map).
+5. Garage sends a digital quotation; user approves it.
+6. Mechanic completes the job; user verifies with an OTP.
+7. User pays the final service amount and submits a review.
+
+## Running locally
 
 ### Prerequisites
-- Node.js (v18 or higher)
-- MongoDB Atlas account
-- Firebase project (for Google authentication)
-- Razorpay account (test mode)
-- Cloudinary account
-- Mappls or Google Maps API key
 
-### Backend Setup
+- Java 21 (`JAVA_HOME` pointing to JDK 21)
+- Maven 3.9+ (or use `./mvnw` / `mvnw.cmd` in `backend/`)
+- Node.js 20+
+- MySQL 8 running locally (or use Docker Compose)
 
-1. Navigate to backend directory:
+### Backend
+
 ```bash
 cd backend
+
+# Copy and configure the local profile (never commit this file)
+cp src/main/resources/application-local.yml.example \
+   src/main/resources/application-local.yml
+# Edit application-local.yml: set DB_PASSWORD and optionally SMTP/Cloudinary/Razorpay
+
+# Set required environment variables
+$env:DB_NAME     = "garagemate"
+$env:DB_USERNAME = "root"
+$env:DB_PASSWORD = "your_password"
+$env:JWT_ACCESS_SECRET  = "local-access-secret-at-least-32-chars"
+$env:JWT_REFRESH_SECRET = "local-refresh-secret-at-least-32-chars"
+
+# Run with local profile
+./mvnw spring-boot:run -Dspring-boot.run.profiles=local
 ```
 
-2. Install dependencies:
-```bash
-npm install
-```
+Backend starts on `http://localhost:5000`.
+Swagger UI: `http://localhost:5000/swagger-ui/index.html`
 
-3. Create `.env` file (copy from `.env.example`):
+### Frontend
+
 ```bash
+cd frontend
+
+# Copy and configure
 cp .env.example .env
-```
+# Edit .env — set VITE_RAZORPAY_KEY_ID to your test key
 
-4. Configure environment variables in `.env`:
-```env
-NODE_ENV=development
-PORT=5000
-FRONTEND_URL=http://localhost:5173
-
-MONGODB_URI=your_mongodb_connection_string
-
-JWT_ACCESS_SECRET=your_jwt_access_secret
-JWT_REFRESH_SECRET=your_jwt_refresh_secret
-JWT_ACCESS_EXPIRES_IN=15m
-JWT_REFRESH_EXPIRES_IN=7d
-
-FIREBASE_PROJECT_ID=your_firebase_project_id
-FIREBASE_CLIENT_EMAIL=your_firebase_client_email
-FIREBASE_PRIVATE_KEY=your_firebase_private_key
-
-CLOUDINARY_CLOUD_NAME=your_cloudinary_cloud_name
-CLOUDINARY_API_KEY=your_cloudinary_api_key
-CLOUDINARY_API_SECRET=your_cloudinary_api_secret
-
-RAZORPAY_KEY_ID=your_razorpay_key_id
-RAZORPAY_KEY_SECRET=your_razorpay_key_secret
-RAZORPAY_WEBHOOK_SECRET=your_razorpay_webhook_secret
-
-MAPPLS_CLIENT_ID=your_mappls_client_id
-MAPPLS_CLIENT_SECRET=your_mappls_client_secret
-
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=your_email@gmail.com
-SMTP_PASSWORD=your_email_app_password
-SMTP_FROM_EMAIL=noreply@garagemate.com
-
-ADMIN_NAME=Admin
-ADMIN_EMAIL=admin@garagemate.com
-ADMIN_PASSWORD=Admin@123456
-```
-
-5. Seed the database (creates admin and sample data):
-```bash
-npm run seed
-```
-
-6. Start the development server:
-```bash
+npm install
 npm run dev
 ```
 
-Backend will run at `http://localhost:5000`
+Frontend starts on `http://localhost:5173`.
 
-### Frontend Setup
+The Vite dev server proxies `/api` to `http://localhost:5000` automatically.
 
-1. Navigate to frontend directory:
+### Running tests
+
 ```bash
-cd frontend
+cd backend
+./mvnw clean test
+# 659 tests, 0 failures
 ```
 
-2. Install dependencies:
-```bash
-npm install
-```
+## Docker Compose (full stack)
 
-3. Create `.env` file (copy from `.env.example`):
 ```bash
+# Copy and configure
 cp .env.example .env
+# Edit .env — fill in DB passwords, JWT secrets, Razorpay/Cloudinary/SMTP credentials
+
+docker compose up --build
 ```
 
-4. Configure environment variables in `.env`:
-```env
-VITE_API_BASE_URL=http://localhost:5000/api
-VITE_SOCKET_URL=http://localhost:5000
+| Service | Exposed port | Description |
+|---|---|---|
+| `frontend` | 80 | Nginx serving the React SPA; proxies `/api` and `/ws` to backend |
+| `backend` | internal only | Spring Boot API |
+| `db` | internal only | MySQL 8 |
 
-VITE_FIREBASE_API_KEY=your_firebase_api_key
-VITE_FIREBASE_AUTH_DOMAIN=your_firebase_auth_domain
-VITE_FIREBASE_PROJECT_ID=your_firebase_project_id
-VITE_FIREBASE_STORAGE_BUCKET=your_firebase_storage_bucket
-VITE_FIREBASE_MESSAGING_SENDER_ID=your_firebase_messaging_sender_id
-VITE_FIREBASE_APP_ID=your_firebase_app_id
+Access the application at `http://localhost`.
+API docs at `http://localhost/api` (Nginx proxies to Spring Boot Swagger UI).
 
-VITE_MAPPLS_API_KEY=your_mappls_api_key
-VITE_GOOGLE_MAPS_API_KEY=your_google_maps_api_key
+## Environment variables
 
-VITE_RAZORPAY_KEY_ID=your_razorpay_key_id
-```
+See `.env.example` for the full list with descriptions.
+Key variables:
 
-5. Start the development server:
-```bash
-npm run dev
-```
+| Variable | Used by | Description |
+|---|---|---|
+| `DB_PASSWORD` | backend, db | MySQL password |
+| `JWT_ACCESS_SECRET` | backend | HS256 signing key (min 32 chars) |
+| `JWT_REFRESH_SECRET` | backend | Refresh token signing key |
+| `RAZORPAY_KEY_ID` / `_KEY_SECRET` | backend | Razorpay API credentials |
+| `RAZORPAY_WEBHOOK_SECRET` | backend | Webhook HMAC verification |
+| `CLOUDINARY_*` | backend | Image upload credentials |
+| `SMTP_HOST` / `SMTP_USER` / `SMTP_PASSWORD` | backend | Transactional email |
+| `VITE_API_BASE_URL` | frontend build | Backend API base URL (baked at build time) |
+| `VITE_RAZORPAY_KEY_ID` | frontend build | Public Razorpay key (baked at build time) |
 
-Frontend will run at `http://localhost:5173`
+## Security
 
-##  Default Admin Credentials
+- All endpoints except public auth, garage discovery, and Razorpay webhook require a valid JWT.
+- Passwords are hashed with BCrypt (strength 10).
+- Refresh tokens are single-use and stored hashed; revocation is enforced server-side.
+- WebSocket connections require a valid JWT in the STOMP `CONNECT` frame.
+- Role-based access is enforced with `@PreAuthorize` at the method level.
+- Razorpay webhook payloads are verified with HMAC-SHA256 before processing.
 
-After running the seed script:
-- **Email:** admin@garagemate.com
-- **Password:** Admin@123456
+## Deployment
 
-##  User Roles
+This application can be deployed to any platform that supports Docker containers and a managed MySQL database.
 
-The application has three distinct roles with separate authentication and dashboards:
+Recommended setup:
+- **Frontend**: Static build uploaded to a CDN (Vercel, Netlify, CloudFront), or served via the Docker Nginx image.
+- **Backend**: Any container host (Railway, Render, Fly.io, AWS ECS, GCP Cloud Run).
+- **Database**: Managed MySQL service (PlanetScale, Railway, AWS RDS, Aiven).
 
-1. **USER** - Vehicle owners seeking garage services
-2. **GARAGE_OWNER** - Garage owners providing services
-3. **ADMIN** - Platform administrators
+Deployment checklist:
+1. Provision a managed MySQL 8 database.
+2. Set all environment variables from `.env.example` in the hosting platform.
+3. Set `SPRING_PROFILES_ACTIVE=prod` on the backend.
+4. Set `FRONTEND_URL` to the public URL of the deployed frontend (for CORS).
+5. Configure the Razorpay webhook URL to `https://your-backend-url/api/payments/webhook`.
+6. Build and deploy the backend image using `backend/Dockerfile`.
+7. Build and deploy the frontend image using `frontend/Dockerfile` with correct `VITE_*` build args.
+8. Verify: `GET /actuator/health` returns `{"status":"UP"}`.
 
-##  Application Flow
+## License
 
-### Emergency Assistance Request Flow
-1. User selects vehicle and issue category
-2. User uploads issue images and describes problem
-3. User confirms location on map
-4. User pays booking fee (Razorpay)
-5. Nearby garages receive request notification
-6. Garage owner accepts request
-7. Garage assigns mechanic
-8. User tracks mechanic in real-time
-9. Mechanic arrives and inspects vehicle
-10. Garage creates and sends quotation
-11. User approves quotation
-12. Mechanic performs service
-13. User verifies completion with OTP
-14. User pays final service amount
-15. Request closes
-16. User submits review
-
-##  Maps Integration
-
-The application uses **Mappls Maps SDK** as the primary mapping solution with Google Maps as fallback.
-
-Features:
-- Live location detection
-- Nearby garage search with geospatial queries
-- Real-time mechanic tracking
-- Route calculation
-- Distance estimation
-- Manual pin adjustment
-
-##  Payment Integration
-
-Razorpay integration handles two payment types:
-
-1. **Booking Fee** - Paid upfront when creating assistance request
-2. **Final Service Payment** - Paid after service completion
-
-All payments are verified server-side with signature validation.
-
-##  Real-Time Features
-
-Socket.IO powers real-time functionality:
-- Instant request notifications
-- Live mechanic location tracking
-- In-app messaging
-- Status updates
-- Payment confirmations
-
-##  Testing
-
-Run backend tests:
-```bash
-cd backend
-npm test
-```
-
-For detailed testing instructions, see [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md)
-
-##  Production Build
-
-Build frontend for production:
-```bash
-cd frontend
-npm run build
-```
-
-Build backend for production:
-```bash
-cd backend
-npm run build
-npm start
-```
-
-##  Deployment
-
-### Frontend (Vercel)
-1. Connect GitHub repository to Vercel
-2. Set environment variables in Vercel dashboard
-3. Deploy from main branch
-
-### Backend (Render)
-1. Create new Web Service on Render
-2. Connect GitHub repository
-3. Set environment variables
-4. Deploy
-
-For detailed deployment instructions, see [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)
-
-##  API Documentation
-
-Comprehensive API documentation is available at [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md)
-
-Base URL: `http://localhost:5000/api`
-
-Main endpoints:
-- `/auth/*` - Authentication
-- `/users/*` - User management
-- `/vehicles/*` - Vehicle management
-- `/garages/*` - Garage discovery
-- `/requests/*` - Assistance requests
-- `/quotations/*` - Quotation management
-- `/payments/*` - Payment processing
-- `/reviews/*` - Reviews and ratings
-- `/admin/*` - Admin operations
-
-##  Image Configuration
-
-All image URLs are centralized in `frontend/src/config/imageData.ts` for easy replacement:
-
-```typescript
-export const IMAGE_URLS = {
-  landingHero: "",
-  defaultGarage: "",
-  defaultOwner: "",
-  // ... more image URLs
-};
-```
-
-Real local garage images can be added later by:
-1. Uploading images to Cloudinary
-2. Updating `imageData.ts` configuration
-3. Or uploading through garage owner interface
-
-##  Security Features
-
-- Password hashing with bcrypt
-- JWT access and refresh tokens
-- Role-based authorization
-- Firebase Google authentication
-- Razorpay signature verification
-- Rate limiting
-- Input validation (Zod)
-- MongoDB injection protection
-- CORS configuration
-- Helmet security headers
-- File upload validation
-
-##  Known Limitations
-
-None - Complete implementation ready for production use.
-
-##  Future Enhancements
-
-- SMS notifications via Twilio
-- WhatsApp notifications
-- Mobile app (React Native)
-- Advanced analytics dashboard
-- Multi-language support
-- Voice call integration
-- Video consultation
-- Insurance claim integration
-- Loyalty programs
-- Referral system
-
-##  License
-
-Private - All rights reserved
-
-
-**Built with ❤️ for safer roadside assistance**
+Private — all rights reserved.
