@@ -26,6 +26,12 @@
     <cloudinary.version>1.37.0</cloudinary.version>
     <firebase.version>9.3.0</firebase.version>
     <bucket4j.version>8.10.1</bucket4j.version>
+    <!-- Override Spring Boot BOM: 1.18.38 adds Java 24/25/26 compiler support -->
+    <lombok.version>1.18.38</lombok.version>
+    <!-- Override byte-buddy: 1.18.11+ supports Java 26 class retransformation -->
+    <byte-buddy.version>1.18.11</byte-buddy.version>
+    <!-- Override Mockito: 5.14+ resolves Java 26 inline mock instrumentation issue -->
+    <mockito.version>5.14.2</mockito.version>
   </properties>
 
   <dependencies>
@@ -193,6 +199,39 @@
 
   <build>
     <plugins>
+      <!-- Explicitly register Lombok as an annotation processor so it works
+           regardless of Java version (required for Java 21+). -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <annotationProcessorPaths>
+            <path>
+              <groupId>org.projectlombok</groupId>
+              <artifactId>lombok</artifactId>
+              <version>${lombok.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+
+      <!-- Surefire: allow Mockito byte-buddy inline mocking under Java 17+ strong encapsulation.
+           useManifestOnlyJar=false and useSystemClassLoader=false are required on Windows
+           when the Maven local repo is on a different drive than the project (argLine is
+           silently dropped when Surefire falls back to a manifest-only boot jar). -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.2.5</version>
+        <configuration>
+          <argLine>-javaagent:${settings.localRepository}/net/bytebuddy/byte-buddy-agent/${byte-buddy.version}/byte-buddy-agent-${byte-buddy.version}.jar -XX:+EnableDynamicAgentLoading --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.util.concurrent=ALL-UNNAMED --add-opens java.base/java.io=ALL-UNNAMED --add-opens java.base/java.math=ALL-UNNAMED --add-opens java.base/java.time=ALL-UNNAMED --add-opens java.base/java.lang.reflect=ALL-UNNAMED --add-opens java.base/java.lang.invoke=ALL-UNNAMED</argLine>
+          <forkCount>1</forkCount>
+          <reuseForks>true</reuseForks>
+          <useManifestOnlyJar>false</useManifestOnlyJar>
+          <useSystemClassLoader>false</useSystemClassLoader>
+        </configuration>
+      </plugin>
+
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
