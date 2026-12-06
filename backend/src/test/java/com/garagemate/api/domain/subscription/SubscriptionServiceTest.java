@@ -486,7 +486,11 @@ class SubscriptionServiceTest {
 
             assertThatThrownBy(() -> svc.verifySubscriptionPayment(1L, validReq))
                     .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("unavailable");
+                    .satisfies(ex -> {
+                        ApiException apiEx = (ApiException) ex;
+                        assertThat(apiEx.getStatus().value()).isEqualTo(503);
+                        assertThat(apiEx.getMessage()).contains("unavailable");
+                    });
         }
 
         @Test @DisplayName("wrong userId → 404 (cross-user isolation)")

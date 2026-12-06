@@ -93,7 +93,6 @@ class RazorpayServiceTest {
                     .isInstanceOf(ApiException.class)
                     .hasMessageContaining("Payment order creation failed");
         }
-
         @Test @DisplayName("receipt is passed through to the SDK unchanged")
         void receiptPassedThrough() throws Exception {
             String receipt = "sub_DRIVER_PRO_1_1700000000000";
@@ -331,6 +330,74 @@ class RazorpayServiceTest {
 
             boolean result = svc.verifyWebhookSignature(capturedBody, validSig);
 
+            assertThat(result).isTrue();
+        }
+    }
+
+    // ── Unconfigured client (no credentials) ─────────────────────────────────
+
+    /**
+     * Tests the behaviour when RazorpayConfig returns null (blank env vars).
+     * RazorpayService receives a null client via @Nullable constructor injection.
+     * All operations requiring the live client must throw HTTP 503, not NPE.
+     */
+    @Nested @DisplayName("Unconfigured client (null RazorpayClient)")
+    class UnconfiguredClient {
+
+        private RazorpayService unconfiguredSvc;
+
+        @BeforeEach
+        void setUp() {
+            // Explicitly pass null to simulate absent credentials
+            unconfiguredSvc = new RazorpayService(null);
+            ReflectionTestUtils.setField(unconfiguredSvc, "keySecret",     TEST_KEY_SECRET);
+            ReflectionTestUtils.setField(unconfiguredSvc, "webhookSecret", TEST_WEBHOOK_SECRET);
+        }
+
+        @Test @DisplayName("isConfigured() returns false when client is null")
+        void isConfiguredReturnsFalse() {
+            assertThat(unconfiguredSvc.isConfigured()).isFalse();
+        }
+
+        @Test @DisplayName("createOrder throws HTTP 503 when client is null")
+        void createOrderThrows503() {
+            assertThatThrownBy(() -> unconfiguredSvc.createOrder(9900, "receipt_1"))
+                    .isInstanceOf(ApiException.class)
+                    .satisfies(ex -> {
+                        ApiException apiEx = (ApiException) ex;
+                        assertThat(apiEx.getStatus().value()).isEqualTo(503);
+                        assertThat(apiEx.getMessage()).contains("not configured");
+                    });
+        }
+
+        @Test @DisplayName("fetchPayment returns null (not 503) when client is null")
+        void fetchPaymentReturnsNullNotException() {
+            // fetchPayment null-returns rather than throwing so callers can distinguish
+            // "gateway unavailable" from "payment not found" at a higher level.
+            assertThatCode(() -> {
+                Payment result = unconfiguredSvc.fetchPayment("pay_abc");
+                assertThat(result).isNull();
+            }).doesNotThrowAnyException();
+        }
+
+        @Test @DisplayName("verifySignature works without a live client (uses keySecret only)")
+        void verifySignatureWorksWithoutClient() {
+            try (MockedStatic<Utils> utils = mockStatic(Utils.class)) {
+                utils.when(() -> Utils.verifyPaymentSignature(any(), any())).thenReturn(true);
+                // Should not throw even though client is null
+                boolean result = unconfiguredSvc.verifySignature("order_x", "pay_x", "sig_x");
+                assertThat(result).isTrue();
+            }
+        }
+
+        @Test @DisplayName("verifyWebhookSignature works without a live client")
+        void verifyWebhookSignatureWorksWithoutClient() throws Exception {
+            String body = "{\"event\":\"payment.captured\"}";
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(TEST_WEBHOOK_SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            String validSig = HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+
+            boolean result = unconfiguredSvc.verifyWebhookSignature(body, validSig);
             assertThat(result).isTrue();
         }
     }

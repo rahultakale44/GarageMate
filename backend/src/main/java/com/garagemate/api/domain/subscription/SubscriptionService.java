@@ -232,7 +232,7 @@ public class SubscriptionService {
         if (rzpPayment == null) {
             log.error("verifySubscriptionPayment: could not fetch from Razorpay for paymentId={}",
                     req.paymentId());
-            throw ApiException.internal("Payment gateway unavailable — please try again");
+            throw ApiException.serviceUnavailable("Payment gateway unavailable — please try again");
         }
 
         String rzpStatus  = rzpPayment.get("status");

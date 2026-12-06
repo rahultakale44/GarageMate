@@ -213,10 +213,10 @@ public class PaymentService {
         // Step 4: Fetch payment from Razorpay to confirm capture status
         com.razorpay.Payment rzpPayment = razorpayService.fetchPayment(req.paymentId());
         if (rzpPayment == null) {
-            // Razorpay API unavailable — do not change payment status
+            // Razorpay API unavailable or unconfigured — do not change payment status
             log.error("verifyPayment: could not fetch payment from Razorpay for paymentId={}",
                     req.paymentId());
-            throw ApiException.internal(
+            throw ApiException.serviceUnavailable(
                     "Payment gateway unavailable — please try again or contact support");
         }
 

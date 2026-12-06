@@ -312,7 +312,11 @@ class PaymentServiceTest {
             assertThatThrownBy(() -> svc.verifyPayment(1L, new VerifyPaymentRequest(
                     "order_test123", "pay_xyz", "sig", "300")))
                     .isInstanceOf(ApiException.class)
-                    .hasMessageContaining("unavailable");
+                    .satisfies(ex -> {
+                        ApiException apiEx = (ApiException) ex;
+                        assertThat(apiEx.getStatus().value()).isEqualTo(503);
+                        assertThat(apiEx.getMessage()).contains("unavailable");
+                    });
 
             assertThat(createdPayment.getStatus()).isEqualTo(PaymentStatus.CREATED);
             verify(paymentRepository, never()).save(any());
