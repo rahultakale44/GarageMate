@@ -379,14 +379,17 @@ public class AuthService {
     }
 
     private AuthResponse.UserDto toUserDto(User user) {
+        String idStr = user.getId().toString();
         return AuthResponse.UserDto.builder()
-                .id(user.getId().toString())    // BIGINT → String
+                .id(idStr)                              // kept for API compat
+                ._id(idStr)                             // frontend AuthUser._id
                 .name(user.getName())
                 .email(user.getEmail())
                 .role(user.getRole())
                 .phone(user.getMobile())
                 .avatarUrl(user.getAvatar())
-                .isEmailVerified(user.getGoogleId() != null) // Google = verified email
+                .avatar(user.getAvatar())               // frontend AuthUser.avatar
+                .isEmailVerified(user.getGoogleId() != null)
                 .isPhoneVerified(false)
                 .build();
     }

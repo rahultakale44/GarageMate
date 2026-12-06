@@ -1,12 +1,12 @@
 /**
- * Real-time notification bell using Socket.IO.
- * Subscribes to new request events and shows an unread count badge.
+ * Real-time notification bell using STOMP/WebSocket.
+ * Subscribes to /user/queue/events for per-user events and increments the
+ * unread badge on request:new, payment:success, and request:status-changed.
  */
 import { useEffect, useState } from 'react';
 import { Bell } from 'lucide-react';
-import { io } from 'socket.io-client';
-import { SOCKET_URL } from '@/config/api';
 import { useAuth } from '@/context/AuthContext';
+import useStompClient from '@/hooks/useStompClient';
 
 interface NotificationBellProps {
   onClick?: () => void;
@@ -15,22 +15,25 @@ interface NotificationBellProps {
 const NotificationBell: React.FC<NotificationBellProps> = ({ onClick }) => {
   const { user } = useAuth();
   const [unread, setUnread] = useState(0);
+  const { connected, subscribe } = useStompClient();
 
   useEffect(() => {
-    const token = localStorage.getItem('accessToken');
-    if (!token || !user) return;
+    if (!user || !connected) return;
 
-    const socket = io(SOCKET_URL, {
-      auth: { token },
-      transports: ['websocket', 'polling'],
+    const sub = subscribe('/user/queue/events', (envelope) => {
+      const { event } = envelope;
+      if (
+        event === 'request:new' ||
+        event === 'payment:success' ||
+        event === 'request:status-changed' ||
+        event === 'notification'
+      ) {
+        setUnread((n) => n + 1);
+      }
     });
 
-    socket.on('request:new', () => setUnread(n => n + 1));
-    socket.on('payment:success', () => setUnread(n => n + 1));
-    socket.on('request:status-changed', () => setUnread(n => n + 1));
-
-    return () => { socket.disconnect(); };
-  }, [user?._id]);
+    return () => { sub?.unsubscribe(); };
+  }, [user?._id, connected]);
 
   return (
     <button

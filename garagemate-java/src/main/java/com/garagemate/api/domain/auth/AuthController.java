@@ -3,6 +3,7 @@ package com.garagemate.api.domain.auth;
 import com.garagemate.api.common.ApiResponse;
 import com.garagemate.api.domain.auth.dto.*;
 import com.garagemate.api.integration.email.EmailService;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,6 +28,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor
+@SecurityRequirements   // Public auth controller — override global JWT requirement
 public class AuthController {
 
     private final AuthService authService;

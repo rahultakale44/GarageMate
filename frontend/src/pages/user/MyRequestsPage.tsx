@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Car, MapPin, Clock3, Trash2, Wrench, CalendarClock, Loader2, AlertCircle } from 'lucide-react';
-import { io } from 'socket.io-client';
 import axiosInstance from '@/lib/axios';
-import { API_ENDPOINTS, SOCKET_URL } from '@/config/api';
+import { API_ENDPOINTS } from '@/config/api';
 import OffersDisplay from '@/components/user/OffersDisplay';
 import UserPageLayout from '@/components/layout/UserPageLayout';
 import { StatusBadge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
+import useStompClient from '@/hooks/useStompClient';
 
 interface RequestRecord {
   _id: string; issueCategory: string; issueDescription: string; status: string;
@@ -25,6 +25,7 @@ type FilterType = 'ACTIVE' | 'COMPLETED' | 'ALL';
 const MyRequestsPage = () => {
   const navigate = useNavigate();
   const { id } = useParams();
+  const { connected, subscribe } = useStompClient();
   const [requests, setRequests] = useState<RequestRecord[]>([]);
   const [selectedRequest, setSelectedRequest] = useState<RequestRecord | null>(null);
   const [loading, setLoading] = useState(false);
@@ -34,35 +35,49 @@ const MyRequestsPage = () => {
   const [offers, setOffers] = useState<unknown[]>([]);
   const [loadingOffers, setLoadingOffers] = useState(false);
 
-  // ── Real-time status updates via Socket.IO ──────────────────────────────
+  // ── STOMP real-time status updates ───────────────────────────────────────
   useEffect(() => {
-    const token = localStorage.getItem('accessToken');
-    if (!token || !selectedRequest) return;
+    if (!connected || !selectedRequest) return;
 
-    const socket = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'] });
-    socket.emit('join:request', selectedRequest._id);
-
-    socket.on('request:status-changed', (data: { requestId: string; status: string }) => {
-      if (data.requestId === selectedRequest._id) {
-        // Reload full request details to get latest statusHistory
+    // Subscribe to private user events
+    const userSub = subscribe('/user/queue/events', (envelope) => {
+      const { event, data } = envelope;
+      if (event === 'request:status-changed' &&
+          String(data.requestId) === selectedRequest._id) {
         axiosInstance.get(API_ENDPOINTS.REQUESTS.GET(selectedRequest._id))
           .then(res => setSelectedRequest(res.data?.data || null))
           .catch(() => { /* silent */ });
-      }
-    });
-
-    socket.on('request:eta-updated', (data: { requestId: string; estimatedArrivalMinutes: number }) => {
-      if (data.requestId === selectedRequest._id) {
-        setSelectedRequest(prev => prev ? { ...prev, estimatedArrivalMinutes: data.estimatedArrivalMinutes } : prev);
+      } else if (event === 'request:eta-updated' &&
+          String(data.requestId) === selectedRequest._id) {
+        setSelectedRequest(prev => prev
+          ? { ...prev, estimatedArrivalMinutes: data.estimatedArrivalMinutes as number }
+          : prev);
         void loadRequests();
       }
     });
 
+    // Subscribe to request-specific topic for messages and status
+    const reqId = Number(selectedRequest._id);
+    const topicSub = !isNaN(reqId)
+      ? subscribe(`/topic/request/${reqId}`, (envelope) => {
+          const { event, data } = envelope;
+          if (event === 'request:status-changed') {
+            axiosInstance.get(API_ENDPOINTS.REQUESTS.GET(selectedRequest._id))
+              .then(res => setSelectedRequest(res.data?.data || null))
+              .catch(() => { /* silent */ });
+          } else if (event === 'request:eta-updated') {
+            setSelectedRequest(prev => prev
+              ? { ...prev, estimatedArrivalMinutes: data.estimatedArrivalMinutes as number }
+              : prev);
+          }
+        })
+      : null;
+
     return () => {
-      socket.emit('leave:request', selectedRequest._id);
-      socket.disconnect();
+      userSub?.unsubscribe();
+      topicSub?.unsubscribe();
     };
-  }, [selectedRequest?._id]);
+  }, [connected, selectedRequest?._id]);
 
   const loadRequests = async () => {
     setLoading(true);

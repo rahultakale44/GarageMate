@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import {
   Store, Clock, DollarSign, CheckCircle, AlertCircle, Users, Loader2,
   Plus, Trash2, Pencil, ShieldCheck, Wrench, ToggleLeft, ToggleRight, Send,
@@ -8,12 +7,13 @@ import {
 import NotificationBell from '@/components/shared/NotificationBell';
 import { useAuth } from '@/context/AuthContext';
 import axiosInstance from '@/lib/axios';
-import { API_ENDPOINTS, SOCKET_URL } from '@/config/api';
+import { API_ENDPOINTS } from '@/config/api';
 import { DashboardShell, type NavItem } from '@/components/layout/DashboardShell';
 import { StatCard } from '@/components/ui/StatCard';
 import { StatusBadge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Modal } from '@/components/ui/Modal';
+import useStompClient from '@/hooks/useStompClient';
 import GarageSubscriptionCard from '@/components/subscription/GarageSubscriptionCard';
 import { getMySubscription } from '@/services/subscriptionService';
 import type { MySubscriptionResponse } from '@/types/subscription';
@@ -44,6 +44,7 @@ const navItems: NavItem[] = [
 const GarageDashboard = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { connected, subscribe } = useStompClient();
   const [profile, setProfile] = useState<GarageProfile | null>(null);
   const [mechanics, setMechanics] = useState<MechanicRecord[]>([]);
   const [loadingProfile, setLoadingProfile] = useState(false);
@@ -106,19 +107,25 @@ const GarageDashboard = () => {
     void fetchMechanics();
     void fetchRequests();
     void fetchSubscription();
+  }, []);
 
-    const token = localStorage.getItem('accessToken');
-    if (token) {
-      const socket = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'] });
-      socket.on('request:new', () => {
+  // Real-time: subscribe after STOMP connection is ready
+  useEffect(() => {
+    if (!connected) return;
+
+    const sub = subscribe('/user/queue/events', (envelope) => {
+      const { event } = envelope;
+      if (event === 'request:new') {
         setNewRequestAlert(true);
         void fetchRequests();
         setTimeout(() => setNewRequestAlert(false), 5000);
-      });
-      socket.on('request:status-changed', () => void fetchRequests());
-      return () => { socket.disconnect(); };
-    }
-  }, []);
+      } else if (event === 'request:status-changed') {
+        void fetchRequests();
+      }
+    });
+
+    return () => { sub?.unsubscribe(); };
+  }, [connected]);
 
   const handleAvailabilityToggle = async () => {
     if (!profile) return;

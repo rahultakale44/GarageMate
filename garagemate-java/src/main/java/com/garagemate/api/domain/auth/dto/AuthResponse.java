@@ -18,11 +18,13 @@ public record AuthResponse(
     @Builder
     public record UserDto(
             String id,          // BIGINT serialized as String
+            String _id,         // alias for id — matches frontend AuthUser._id contract
             String name,
             String email,
             UserRole role,
             String phone,
             String avatarUrl,
+            String avatar,      // alias for avatarUrl — matches frontend AuthUser.avatar
             Boolean isEmailVerified,
             Boolean isPhoneVerified
     ) {}

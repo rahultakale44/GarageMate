@@ -12,9 +12,8 @@ import {
   Store, Wrench, Users, ShieldCheck, Timer,
   PhoneCall, Flag,
 } from 'lucide-react';
-import { io } from 'socket.io-client';
 import axiosInstance from '@/lib/axios';
-import { API_ENDPOINTS, SOCKET_URL } from '@/config/api';
+import { API_ENDPOINTS } from '@/config/api';
 import SubmitOfferModal from '@/components/garage/SubmitOfferModal';
 import { DashboardShell, type NavItem } from '@/components/layout/DashboardShell';
 import { StatusBadge } from '@/components/ui/Badge';
@@ -22,7 +21,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Modal, ConfirmDialog } from '@/components/ui/Modal';
 import NotificationBell from '@/components/shared/NotificationBell';
 import { useAuth } from '@/context/AuthContext';
-
+import useStompClient from '@/hooks/useStompClient';
 interface RequestRecord {
   _id: string;
   issueCategory: string;
@@ -70,6 +69,7 @@ const GarageRequestsPage = () => {
   const navigate = useNavigate();
   const { id } = useParams();
   const { user } = useAuth();
+  const { connected, subscribe } = useStompClient();
   const [requests, setRequests] = useState<RequestRecord[]>([]);
   const [selectedRequest, setSelectedRequest] = useState<RequestRecord | null>(null);
   const [mechanics, setMechanics] = useState<MechanicRecord[]>([]);
@@ -138,35 +138,34 @@ const GarageRequestsPage = () => {
     void loadMyOffers();
   }, [id]);
 
-  // ── Socket.IO real-time updates ────────────────────────────────────────────
+  // ── STOMP real-time updates ─────────────────────────────────────────────
   useEffect(() => {
-    const token = localStorage.getItem('accessToken');
-    if (!token || !user) return;
+    if (!user || !connected) return;
 
-    const socket = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'] });
-
-    // New request arrives for this garage
-    socket.on('request:new', (data: { requestId: string }) => {
-      void loadRequests().then(() => {
-        // Find and show alert for new request
-        axiosInstance.get(API_ENDPOINTS.REQUESTS.GET(data.requestId))
-          .then(res => setNewRequestAlert(res.data?.data))
-          .catch(() => { /* silent */ });
-      });
-    });
-
-    // Status changed — refresh selected request if it's the one being tracked
-    socket.on('request:status-changed', (data: { requestId: string }) => {
-      void loadRequests();
-      if (selectedRequest?._id === data.requestId) {
-        axiosInstance.get(API_ENDPOINTS.REQUESTS.GET(data.requestId))
-          .then(res => setSelectedRequest(res.data?.data))
-          .catch(() => { /* silent */ });
+    const sub = subscribe('/user/queue/events', (envelope) => {
+      const { event, data } = envelope;
+      if (event === 'request:new') {
+        const requestId = data.requestId as string | undefined;
+        void loadRequests().then(() => {
+          if (requestId) {
+            axiosInstance.get(API_ENDPOINTS.REQUESTS.GET(String(requestId)))
+              .then(res => setNewRequestAlert(res.data?.data))
+              .catch(() => { /* silent */ });
+          }
+        });
+      } else if (event === 'request:status-changed') {
+        const requestId = data.requestId as string | undefined;
+        void loadRequests();
+        if (requestId && selectedRequest?._id === String(requestId)) {
+          axiosInstance.get(API_ENDPOINTS.REQUESTS.GET(String(requestId)))
+            .then(res => setSelectedRequest(res.data?.data))
+            .catch(() => { /* silent */ });
+        }
       }
     });
 
-    return () => { socket.disconnect(); };
-  }, [user?._id, selectedRequest?._id]);
+    return () => { sub?.unsubscribe(); };
+  }, [user?._id, connected, selectedRequest?._id]);
 
   // ── Actions ────────────────────────────────────────────────────────────────
   const openRequest = async (request: RequestRecord) => {
