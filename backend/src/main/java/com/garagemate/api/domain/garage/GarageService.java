@@ -334,6 +334,9 @@ public class GarageService {
                 .verificationStatus(VerificationStatus.PENDING)
                 .isAvailable(true)
                 .visitingCharge(new BigDecimal("99.00"))
+                .rating(java.math.BigDecimal.ZERO)
+                .reviewCount(0)
+                .isDemo(false)
                 .build();
 
         garage.getServices().addAll(req.getServices());
