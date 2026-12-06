@@ -79,10 +79,22 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     try {
       const response = await axiosInstance.get(API_ENDPOINTS.AUTH.ME);
-      const payload = response.data?.data;
-      if (payload?.user) {
+      // /api/auth/me returns ApiResponse<UserDto> where data IS the UserDto
+      // (not {user: UserDto}).  UserDto.id is the BIGINT string; we map it
+      // to _id so the AuthUser contract is satisfied.
+      const dto = response.data?.data;
+      if (dto?.id || dto?._id) {
+        const authUser: AuthUser = {
+          _id: dto._id ?? dto.id,
+          name: dto.name,
+          email: dto.email,
+          mobile: dto.mobile,
+          role: dto.role,
+          avatar: dto.avatar ?? dto.avatarUrl,
+          isBlocked: dto.isBlocked,
+        };
         persistSession({
-          user: payload.user,
+          user: authUser,
           accessToken: localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN) || '',
           refreshToken: storedToken,
         });
