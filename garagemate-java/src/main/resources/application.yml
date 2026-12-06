@@ -101,6 +101,15 @@ management:
     health:
       show-details: when-authorized
 
+# ── SpringDoc / Swagger UI ───────────────────────────────────────────────────
+springdoc:
+  swagger-ui:
+    path: /swagger-ui/index.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging:
   level:
